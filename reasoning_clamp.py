@@ -82,10 +82,17 @@ self.fallbacks)):
   llama-swap aggiungera' in futuro senza toccare la config - mentre i
   modelli CHAT di llama-swap hanno nomi senza prefisso e restano nelle
   catene qui sopra. Vedi LLAMA_SWAP_MEDIA_PREFIX)
-- cheap/* (Orange Pi 142) -> []: sono endpoint AGGIUNTIVI, non un gradino
-  delle catene (richiesta utente 2026-11-25, escluso l'hop in hybrid-model:
-  contesto 4096/12288 e host lento non devono allungare le attese dei
-  ripieghi cloud).
+- cheap/* (Orange Pi 142) -> riserve free dinamiche (_cheap_reserves:
+  openrouter/free, ollama-cloud, groq, gemini, cloudflare, un nome per pool).
+  Restano endpoint AGGIUNTIVI, non un gradino delle catene altrui (richiesta
+  utente 2026-11-25), ma dal 2026-11-29 una loro richiesta che FALLISCE
+  ripiega sul cloud gratuito invece di riportare l'errore: incidente Open
+  WebUI del 29/11, `cheap/auto` -> 500 di llama-server ("Failed to parse tool
+  call arguments as JSON", history con un tool_call troncato) e 4 tentativi
+  identici sul 142 ("no fallback model group was found"). Nessun gradino
+  locale: se il 142 non risponde, PC e synthetic* non sono il cheap stack e
+  competerebbero con la macchina che sta gia' servendo. Restano fuori le
+  richieste senza `messages` (embedding/media) e `cheap/embedding-model`.
 - TUTTI gli altri (groq/*, gemini/*, openrouter/*, openrouter/free,
   ollama-cloud/* e QUALSIASI prefisso futuro)
   -> []: nessun fallback (richiesta utente 2026-10-25). La catch-all
@@ -4138,6 +4145,19 @@ class ReasoningClamp(CustomLogger):
             # prefisso (local-model/small-model/embedding-model) e restano
             # nelle catene qui sopra. Vedi LLAMA_SWAP_MEDIA_PREFIX.
             data["fallbacks"] = []
+        elif model.startswith("cheap/"):
+            # RETE DI SICUREZZA del cheap stack (richiesta utente 2026-11-29,
+            # dopo l'incidente Open WebUI: `cheap/auto` -> 500 di llama-server
+            # "Failed to parse tool call arguments as JSON" e NESSUN ripiego,
+            # 4 tentativi identici sul 142). Il 142 resta un endpoint
+            # AGGIUNTIVO e non entra nelle catene altrui (regola 2026-11-25),
+            # ma una sua richiesta che fallisce ora ripiega sui pool GRATIS,
+            # risolti per-request come per hybrid-model: un 500 in
+            # render-template o un Pi spento non arrivano piu' al client.
+            # Nessun gradino locale: se il 142 non risponde, il PC o
+            # synthetic* non sono "il cheap stack", e l'unica rete che non
+            # compete con la macchina che sta gia' servendo e' il cloud free.
+            data["fallbacks"] = self._cheap_reserves(data)
         elif model in (HYBRID_PUBLIC, HYBRID_GROUP):
             # CATENA del gruppo: i NOSTRI locali PRIMA (richiesta utente
             # 2026-11-24: testo -> local-model, syn:small:text; vision ->
@@ -4419,6 +4439,31 @@ class ReasoningClamp(CustomLogger):
                 if len(out) >= HYBRID_RESERVE_MAX:
                     break
             return out
+        except Exception:
+            return []
+
+    def _cheap_reserves(self, data):
+        """Riserve free per UNA richiesta al cheap stack (richiesta utente
+        2026-11-29). Riusa `_hybrid_reserves`: stessa scelta per-request dai
+        listing in cache (openrouter/free, ollama-cloud, groq, gemini,
+        cloudflare - un nome per pool, i gratuiti soltanto), stesso filtro di
+        contesto e di vision.
+
+        Cosa NON deve passare di qui:
+          - le richieste senza `messages` (embedding: `input`; media): un
+            modello CHAT su /v1/embeddings o /v1/audio e' un 400 certo;
+          - i nomi non-chat della wildcard (`cheap/embedding-model`), che
+            restano senza fallback come le altre entry embedding.
+        Non solleva mai: senza listing torna [] e la richiesta resta senza
+        ripiego, esattamente come prima."""
+        try:
+            if not isinstance(data.get("messages"), list):
+                return []
+            model = str(data.get("model") or "").lower()
+            if any(b in model for b in NON_CHAT_WORKER_SUBSTRINGS):
+                return []
+            return self._hybrid_reserves(self._estimate_prompt_tokens(data),
+                                         _request_has_image(data))
         except Exception:
             return []
 
