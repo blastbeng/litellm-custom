@@ -739,6 +739,49 @@ PROMPT_ERR_PCT = 0.03
 COMPACTION_HEADROOM_PCT = 0.05
 MAX_TOKEN_KEYS = ("max_tokens", "max_completion_tokens")
 
+# --- A1 (2026-11-30): conteggio ESATTO dal tokenizer del motore ------------
+# Perche' non basta tiktoken: su contenuto reale di questo stack (SERP
+# italiani con URL e prezzi) cl100k conta 634 token dove llama.cpp ne conta
+# 603, cioe' +5%. Su una finestra da 16 384 quei ~800 token sul corpo intero
+# sono la differenza fra "compattazione risolta" e HTTP 413: incidente del
+# 2026-11-30, `cheap/auto`, T3 -> stima 15 590, ammissione a 15 104, rifiuto
+# su un run di 2 minuti. Con il conteggio del motore lo stesso corpo pesava
+# ~15 300: ci stava, con ~1 080 token di risposta.
+# Il chiamante e' `_cascade_agentic`, cioe' SOLO richieste gia' sature: una
+# chiamata HTTP in piu' la' non si sente, e il risultato e' cacheato per hash
+# del testo. Vuoto = comportamento di prima (tiktoken/ratio).
+EXACT_TOKENS_URL = os.environ.get("REASONING_CLAMP_TOKENIZE_URL", "").strip()
+EXACT_TOKENS_PREFIXES = tuple(
+    p.strip() for p in
+    os.environ.get("REASONING_CLAMP_TOKENIZE_PREFIXES", "").split(",")
+    if p.strip())
+EXACT_TOKENS_TIMEOUT_S = float(
+    os.environ.get("REASONING_CLAMP_TOKENIZE_TIMEOUT_S", "3"))
+# --- P (2026-11-30): prune dei tool result col marcatore -------------------
+# Il pavimento AGENT_T3_MIN_CHARS (4 000 char) e' giusto per un file letto
+# dall'operaio, ma su un LOOP di N tool result significa che T3 non puo'
+# scendere sotto N*4 000 char: oltre una certa lunghezza la cascata non
+# converge e il 413 e' garantito (32 messaggi -> T3 a 15 590 su 16 384).
+# P accorcia i tool result PIU' VECCHI a PRUNE_CHARS lasciando il marcatore
+# nel punto esatto in cui manca il testo: e' la stessa regola di
+# router/budget.py sul cheap stack (un taglio DICHIARATO non e' un riassunto,
+# quindi il modello sa cosa non ha e puo' rileggere con una query piu'
+# stretta). Il tool result piu' recente non si tocca: e' quello su cui il
+# modello sta lavorando.
+PRUNE_CHARS = int(os.environ.get("REASONING_CLAMP_PRUNE_CHARS", "1200"))
+PRUNE_KEEP_NEWEST = int(os.environ.get("REASONING_CLAMP_PRUNE_KEEP", "4"))
+# P si attiva per PREFISSO, come A1: fuori da questi modelli il 413
+# resta la risposta (il clamp preferisce fallire in faccia piuttosto che
+# toccare il canale dei tool result di un operaio). Vuoto = il ramo
+# agentico si comporta come prima.
+PRUNE_PREFIXES = tuple(
+    p.strip() for p in
+    os.environ.get("REASONING_CLAMP_PRUNE_PREFIXES", "").split(",")
+    if p.strip())
+PRUNE_MARK = ("\n\n[... %d characters removed by the proxy (prompt budget): "
+              "ask the tool again with a narrower query if that part matters "
+              "...]\n\n")
+
 # --- cascata overflow: B -> C -> T -> E -> F ---
 # B: compattatore = MODELLO DELLA RICHIESTA (richiesta utente 2026-10-28).
 # COMPACTOR_MODELS e' solo l'ordine preferito quando il nome della richiesta
@@ -2559,6 +2602,140 @@ class ReasoningClamp(CustomLogger):
                 * len(data.get("messages") or [])
                 + images * IMAGE_TOKEN_COST)
 
+    # -------- A1: conteggio esatto dal tokenizer del motore ----------------
+    _EXACT_CACHE: dict = {}
+    _EXACT_LOCK = threading.Lock()
+
+    def _exact_enabled(self, model):
+        """True se questo modello ha un tokenizer raggiungibile via HTTP.
+
+        Configurato per PREFISSO (`REASONING_CLAMP_TOKENIZE_PREFIXES`), come
+        CONTEXT_BY_PREFIX: il clamp resta generico, e chi ha un upstream che
+        espone /tokenize lo dichiara qui.
+        """
+        if not EXACT_TOKENS_URL:
+            return False
+        if not EXACT_TOKENS_PREFIXES:
+            return True
+        return str(model or "").startswith(EXACT_TOKENS_PREFIXES)
+
+    @staticmethod
+    def _exact_text(data):
+        """Massa testuale dei messaggi, la stessa che conta il tokenizer."""
+        parts = []
+        images = 0
+        for m in data.get("messages") or []:
+            if not isinstance(m, dict):
+                continue
+            c = m.get("content")
+            if isinstance(c, str):
+                parts.append(c)
+            elif isinstance(c, list):
+                for part in c:
+                    if isinstance(part, dict):
+                        if part.get("type") in ("image_url", "image"):
+                            images += 1
+                        else:
+                            v = part.get("text")
+                            if isinstance(v, str):
+                                parts.append(v)
+                    elif isinstance(part, str):
+                        parts.append(part)
+        return "\n".join(parts), images
+
+    def _exact_tokens(self, data, model):
+        """Token del PROMPT contati dal tokenizer del MOTORE, non da tiktoken.
+
+        tiktoken cl100k sovrastima del 2-5% il tokenizer di llama.cpp su questo
+        contenuto (misurato su un SERP reale: 634 vs 603): su una finestra da
+        16 384 sono ~800 token, cioe' la differenza fra partire e 413
+        (incidente 2026-11-30). Il conteggio riguarda solo i messaggi; schemi
+        tool e overhead restano stimati (tiktoken per gli schemi, che sono
+        JSON e li conta bene) e SAFETY_MARGIN copre il resto.
+        None su qualunque problema: il chiamante ricade sulla stima fedele.
+        """
+        try:
+            text, images = self._exact_text(data)
+            if not text:
+                return None
+            key = hashlib.sha1(text.encode("utf-8", "ignore")).hexdigest()
+            with self._EXACT_LOCK:
+                tokens = self._EXACT_CACHE.get(key)
+            if tokens is None:
+                req = urllib.request.Request(
+                    EXACT_TOKENS_URL,
+                    data=json.dumps({"content": text}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(req,
+                                            timeout=EXACT_TOKENS_TIMEOUT_S) as resp:
+                    tokens = len(json.loads(resp.read() or b"{}").get("tokens") or [])
+                with self._EXACT_LOCK:
+                    if len(self._EXACT_CACHE) > 64:
+                        self._EXACT_CACHE.clear()
+                    self._EXACT_CACHE[key] = tokens
+            tools = [t if isinstance(t, str) else json.dumps(t)
+                     for t in (data.get("tools") or data.get("functions") or [])]
+            tk_tools = _tools_tiktoken(tools) if tools else 0
+            if tk_tools is None:
+                tk_tools = int(sum(_ratio_estimate(t) for t in tools))
+            n_msgs = len(data.get("messages") or [])
+            return (tokens + tk_tools + TOOL_FIXED_TOKENS * len(tools)
+                    + PER_MESSAGE_OVERHEAD * n_msgs + images * IMAGE_TOKEN_COST)
+        except Exception as err:      # mai far fallire la richiesta per questo
+            print(f"[reasoning_clamp] conteggio esatto non disponibile: "
+                  f"{type(err).__name__}: {err}", flush=True)
+            return None
+
+    # -------- P: prune marcato dei tool result (solo ramo agentico) --------
+    @staticmethod
+    def _prune_enabled(model):
+        if not PRUNE_PREFIXES:
+            return False
+        return str(model or "").startswith(PRUNE_PREFIXES)
+
+    def _prune_level(self, data, model, ctx):
+        """Accorcia i tool result PIU' VECCHI, dichiarando cosa manca.
+
+        Perche' serve: `AGENT_T3_MIN_CHARS` (4 000 char) e' un pavimento giusto
+        per un file che l'operaio legge, ma su un loop di N tool result
+        significa che T3 non puo' scendere sotto N*4 000 char -> oltre una
+        certa lunghezza non converge e il 413 e' garantito (misurato
+        2026-11-30: 32 messaggi, T3 a 15 590 su un contesto di 16 384).
+
+        Perche' e' lecito: un taglio DICHIARATO non e' un riassunto. Il testo
+        tolto non viene reinterpretato, resta un buco esplicito nel punto in
+        cui manca, quindi il modello sa cosa non ha e puo' rileggere con una
+        query piu' stretta - la stessa regola di router/budget.py sul cheap
+        stack. L'ultimo tool result (quello su cui il modello sta lavorando)
+        non si tocca finche' ce n'e' un altro da tagliare.
+        """
+        msgs = data.get("messages") or []
+        targets = [m for m in msgs if isinstance(m, dict)
+                   and m.get("role") in ("tool", "function")
+                   and isinstance(m.get("content"), str)
+                   and len(m["content"]) > PRUNE_CHARS + 200]
+        if not targets:
+            return None, "no-tool-results"
+        # Gli ultimi 4 tool result restano interi: sono il working set del
+        # piano (sul cheap stack il loop rilegge la storia per estrarre i
+        # campi, quindi accorciare l'ultima pagina lo farebbe ripartire).
+        if len(targets) > PRUNE_KEEP_NEWEST:
+            targets = targets[:-PRUNE_KEEP_NEWEST]
+        cut = 0
+        for m in targets:
+            content = m["content"]
+            removed = len(content) - PRUNE_CHARS
+            head = int(PRUNE_CHARS * 0.7)
+            tail = max(0, PRUNE_CHARS - head - 160)
+            m["content"] = (content[:head] + (PRUNE_MARK % removed)
+                            + (content[-tail:] if tail else ""))
+            cut += 1
+            est = self._estimate_faithful_tokens(data)
+            self._clamp_output(data, model, est)
+            if self._admitted(est, ctx):
+                return data, f"p{cut}"
+        return data, f"p{cut}:still-over"
+
     def _margin(self, est):
         """Margine di sicurezza della stima: FISSO + PROPORZIONALE.
 
@@ -2573,12 +2750,32 @@ class ReasoningClamp(CustomLogger):
         return est + MIN_OUTPUT_TOKENS + self._margin(est) > ctx
 
     @staticmethod
-    def _settled(est, ctx):
-        """True quando un livello di compattazione puo' SMETTERE: la stima
-        sta sotto ctx*(1-COMPACTION_HEADROOM_PCT). Piu' stretto di
-        _saturated: la compattazione deve lasciare il cuscinetto per
-        l'errore residuo dello stimatore (vedi la costante)."""
-        return est <= int(ctx * (1.0 - COMPACTION_HEADROOM_PCT))
+    def _admitted(est, ctx):
+        """True quando il prompt puo' PARTIRE con una risposta utile.
+
+        E' la stessa condizione di `_force_output` (room = ctx - est -
+        SAFETY_MARGIN >= MIN_FORCED_OUTPUT), scritta una volta sola: prima
+        viveva in due posti con due soglie diverse.
+        """
+        return est + SAFETY_MARGIN + MIN_FORCED_OUTPUT <= ctx
+
+    @classmethod
+    def _settled(cls, est, ctx):
+        """True quando un livello di compattazione puo' SMETTERE.
+
+        A2 (2026-11-30): il criterio e' il MINIMO fra il cuscinetto del 5%
+        (errore residuo dello stimatore) e la soglia di AMMISSIONE. Prima era
+        solo ctx*(1-5%), che su 16 384 vale 15 564 mentre l'ammissione ne
+        richiede 15 104: una BANDA MORTA di 460 token in cui la compattazione
+        risultava "risolta" e la richiesta veniva rifiutata lo stesso.
+        Misurato il 2026-11-30 su cheap/auto: T3 -> 15 590 (26 token sopra il
+        primo criterio, 486 sopra il secondo) -> 413 su un run da 2 minuti,
+        mentre le tre richieste precedenti dello stesso loop (14 792-15 404)
+        passavano. Flappava.
+        """
+        soft = int(ctx * (1.0 - COMPACTION_HEADROOM_PCT))
+        hard = ctx - SAFETY_MARGIN - MIN_FORCED_OUTPUT
+        return est <= min(soft, hard) if hard > 0 else est <= soft
 
     def _serialize(self, msgs):
         """Trascrizione testuale dei messaggi, per compattazione/riassunto."""
@@ -3714,8 +3911,26 @@ class ReasoningClamp(CustomLogger):
         tried += [f"{n}:skip-agentic" for n in skipped]
         print(f"[reasoning_clamp] {model}: richiesta agentica, saltati "
               f"{'/'.join(skipped)} (ognuno riscrive i tool result o la "
-              f"storia: su un loop di coding e' peggio del 413) -> D/T3",
+              f"storia: su un loop di coding e' peggio del 413) -> X/D/T3/P",
               flush=True)
+        # A1 (2026-11-30): se il tokenizer del MOTORE dice che il corpo ci sta,
+        # D/T3 non lo toccano affatto. La stima tiktoken e' conservativa per
+        # costruzione (+2-5% su questo contenuto): su una finestra da 16 384
+        # quei token decidono fra "parte" e 413, e il costo di una
+        # compattazione inutile e' tutto il contesto dell'operaio.
+        exact = None
+        if self._exact_enabled(model):
+            exact = await asyncio.to_thread(self._exact_tokens, data, model)
+            if exact is not None:
+                if self._admitted(exact, ctx) and self._force_output(data, model, exact):
+                    print(f"[reasoning_clamp] {model}: ammesso dal conteggio "
+                          f"ESATTO (~{exact} tok, stima fedele {faithful}, "
+                          f"contesto {ctx}) - nessuna compattazione",
+                          flush=True)
+                    return data
+                print(f"[reasoning_clamp] {model}: conteggio ESATTO ~{exact} tok "
+                      f"(stima fedele {faithful}), contesto {ctx}",
+                      flush=True)
         dropped = 0
         try:
             # D: CPU-bound (tiktoken su centinaia di migliaia di char)
@@ -3759,8 +3974,42 @@ class ReasoningClamp(CustomLogger):
                 print(f"[reasoning_clamp] {model}: cascata risolta da T3 "
                       f"(~{faithful} tok fedeli, contesto {ctx})", flush=True)
                 return data
-        # F-EVIT anche qui: prompt (fedele) che ci sta -> max_tokens ridotto,
-        # la richiesta parte; il 413 uccide ogni retry del client.
+        # A1: dopo D/T3 il conteggio del MOTORE decide (tiktoken resta il
+        # fallback). E' il caso dell'incidente 2026-11-30: fedele 15 590 su
+        # 16 384, esatto ~15 300 -> ci stava con la stanza di risposta.
+        if self._exact_enabled(model):
+            exact = await asyncio.to_thread(self._exact_tokens, data, model)
+        gate = exact if exact is not None else faithful
+        if self._admitted(gate, ctx) and self._force_output(data, model, gate):
+            print(f"[reasoning_clamp] {model}: F evitato - prompt ~{gate} tok "
+                  f"({'esatto' if exact is not None else 'fedele'}) ci sta nel "
+                  f"contesto {ctx}: max_tokens alla stanza residua, richiesta "
+                  f"parte ({'|'.join(tried)})", flush=True)
+            return data
+
+        # P (2026-11-30): prune marcato dei tool result vecchi. Ultimo livello
+        # prima del 413, e solo sul ramo agentico: ogni taglio e' dichiarato
+        # nel testo, il tool result piu' recente resta intero.
+        if not self._prune_enabled(model):
+            new_data, pinfo = None, "skip-prefix"
+        else:
+            new_data, pinfo = await asyncio.to_thread(self._prune_level,
+                                                      data, model, ctx)
+        tried.append(f"P:{pinfo}")
+        if new_data is not None:
+            data = new_data
+            faithful = self._estimate_faithful_tokens(data)
+            self._clamp_output(data, model, faithful)
+            exact = (await asyncio.to_thread(self._exact_tokens, data, model)
+                     if self._exact_enabled(model) else None)
+            gate = exact if exact is not None else faithful
+            if self._admitted(gate, ctx) and self._force_output(data, model, gate):
+                print(f"[reasoning_clamp] {model}: ammesso da P "
+                      f"(~{gate} tok, contesto {ctx}, {pinfo}): tool result "
+                      f"vecchi accorciati con marcatore", flush=True)
+                return data
+
+        # F-EVIT classico, invariato come ultima spiaggia.
         if faithful <= ctx and self._force_output(data, model, faithful):
             print(f"[reasoning_clamp] {model}: F evitato - prompt ~{faithful} "
                   f"tok fedeli ci sta nel contesto {ctx}: max_tokens alla "

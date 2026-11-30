@@ -45,6 +45,26 @@ services:
       # openrouter/free. Con questo flag la rotta Anthropic passa da
       # chat/completions, che tutti gli upstream qui supportano.
       LITELLM_USE_CHAT_COMPLETIONS_URL_FOR_ANTHROPIC_MESSAGES: "True"
+      # reasoning_clamp A1/A3 (2026-11-30): il clamp conta il prompt col
+      # tokenizer del MOTORE, non con tiktoken. tiktoken (cl100k) sovrastima del
+      # 2-5% il tokenizer di llama.cpp su questo contenuto (misurato su un SERP
+      # reale: 634 vs 603), e su una finestra da 16 384 quei ~800 token sono la
+      # differenza fra "la richiesta parte" e HTTP 413 - l'incidente del 30/11
+      # su cheap/auto, dove il corpo pesava ~15 300 token reali e il clamp lo
+      # rifiutava a 15 590 stimati. La URL e' il /tokenize del llm-router
+      # (llama-gate-cheap -> :10000 -> llama-swap -> llama.cpp); il prefisso
+      # limita l'attivazione a questo stack. Vuoti = comportamento precedente.
+      REASONING_CLAMP_TOKENIZE_URL: "http://llama-gate-cheap/tokenize"
+      REASONING_CLAMP_TOKENIZE_PREFIXES: "cheap/"
+      REASONING_CLAMP_TOKENIZE_TIMEOUT_S: "3"
+      # P: ultimo livello prima del 413 sul ramo agentico - tool result vecchi
+      # accorciati a PRUNE_CHARS con marcatore (mai un riassunto), gli ultimi
+      # PRUNE_KEEP restano interi perche' sono il working set del piano.
+      REASONING_CLAMP_PRUNE_CHARS: "1200"
+      REASONING_CLAMP_PRUNE_KEEP: "4"
+      # P (prune col marcatore) SOLO su questo stack: per ogni altro
+      # modello il ramo agentico continua a rispondere 413, come prima.
+      REASONING_CLAMP_PRUNE_PREFIXES: "cheap/"
       # Postgres locale (servizio litellm-db qui sotto): spend logs, virtual
       # keys e UI funzionano SOLO con un DB. La password vive in .env
       # (gitignored): la sintassi ":?" fa fallire `docker compose up` se manca,
