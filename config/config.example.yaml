@@ -261,16 +261,15 @@ model_list:
   # L'Ollama LOCALE del PC e' stato RIMOSSO del tutto il 2026-11-25 (servizi
   # ollama-gate/ollama-gw eliminati, wildcard ollama/* eliminata): l'unico
   # Ollama che resta e' "ollama-cloud/*" (ollama.com, provider cloud).
-  # Un solo endpoint (llm-router su :10000, vedi llama-gate-cheap in
-  # docker-compose.yml) che inoltra a llama-swap (:10001) e che su
-  # GET /v1/models restituisce TUTTI i modelli di llama-swap PIU' il modello
-  # sintetico "auto". Da qui passa un solo nome (entry ESPLICITA, non piu'
-  # wildcard): il listing non genera piu' modelli, serve solo a reasoning_clamp
-  # per leggere il contesto reale (_DYN_CTX) e la capacita' vision.
   # Da qui passa UN SOLO modello (richiesta utente 2026-11-30): l'orchestratore
-  # "auto", che sceglie lui il modello nativo adatto. La vecchia wildcard
-  # "cheap/*" e' stata RIMOSSA: i modelli nativi (chat/deep/extract/rag/tool/
-  # vision e gli alias router/bolt) NON sono piu' nomi pubblici di litellm.
+  # "auto" di llm-router (:10000, vedi llama-gate-cheap in docker-compose.yml),
+  # che a sua volta guida llama-swap (:10001) e sceglie il modello nativo
+  # adatto alla richiesta. La vecchia wildcard "cheap/*" e' stata RIMOSSA: i
+  # modelli nativi del 142 (chat/deep/extract/rag/tool/vision e gli alias
+  # router/bolt) NON sono piu' nomi pubblici di litellm. Il listing di
+  # GET /v1/models non genera piu' modelli (entry ESPLICITA, non wildcard):
+  # serve solo a reasoning_clamp per il contesto reale (_DYN_CTX) e la
+  # capacita' vision.
   # L'embedding ha la sua entry esplicita embedding-model-cheap qui sopra
   # (nome stabile per il fallback della semantic cache) e non passa da qui.
   # NESSUN FALLBACK statico (richiesta utente 2026-11-25): endpoint
