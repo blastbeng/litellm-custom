@@ -43,7 +43,7 @@ del contesto ora la fa **headroom** dentro litellm (vedi sotto).
 |---|---|---|
 | `litellm` | `config/config.yaml` | LiteLLM proxy/router (port 4000) |
 | `llama-gate` | `llama-gate/gate.py` | TCP gate to llama-swap — `GATE_TLS=auto`: tries TLS, falls back to plain HTTP on `WRONG_VERSION_NUMBER` (llama-swap runs **plain HTTP** since 2026-10-02, previously `https` self-signed with gate-side TLS termination; litellm always stays plain HTTP; PC off → 503 in ~2s) |
-| `llama-gate-cheap` | `llama-gate/gate.py` (same, env-driven) | TCP gate to the **cheap stack** on the Orange Pi Zero 3W (`192.168.1.142:10000`, `llm-router`) — `GATE_TLS=0` (stdlib `http.server`, plain HTTP, the TLS probe is skipped), `GATE_LABEL` so the 503 names the right host; host down → 503 in ~2s. Why `:10000` and not `:10001`: `llm-router` answers `/v1/models` with llama-swap's **whole** list plus the synthetic `auto`, so one `cheap/*` wildcard covers every native model *and* the orchestrator, and any non-magic id is forwarded verbatim (`auto`/`router`/`orchestrator` stay magic; `cheap/router` is the fast tier, `cheap/bolt` the quality one) |
+| `llama-gate-cheap` | `llama-gate/gate.py` (same, env-driven) | TCP gate to the **cheap stack** on the Orange Pi Zero 3W (`192.168.1.142:10000`, `llm-router`) — `GATE_TLS=0` (stdlib `http.server`, plain HTTP, the TLS probe is skipped), `GATE_LABEL` so the 503 names the right host; host down → 503 in ~2s. Why `:10000` and not `:10001`: `llm-router` answers `/v1/models` with llama-swap's **whole** list plus the synthetic `auto`, and it is the only endpoint serving the orchestrator. Since 2026-11-30 litellm exposes **only** the synthetic `auto` from the Pi (`cheap/auto`, an explicit `model_name` — the old `cheap/*` wildcard is gone, so the native ids `chat`/`deep`/`extract`/`rag`/`tool`/`vision` and the `router`/`bolt` aliases are no longer public names), while the same listing still feeds the per-model real context (`_DYN_CTX`) |
 | `openrouter-gw` | `openrouter-gw/gw.py` | OpenRouter listing: path `/v1/*`→`/api/v1/*` + id prefix `openrouter/` |
 | `groq-gw`, `gemini-gw` | `provider-gw/gw.py` (generic) | listing with `ID_PREFIX`, `PATH_PRE`, last-good cache |
 | `cloudflare-gw` | `cloudflare-gw/gw.py` (dedicated) | Workers AI listing from the REST search endpoint, rewritten as OpenAI `/v1/models`: id prefix `cloudflare/`, property mapping (`context_length`, `pricing`, `reasoning_parameters`), free-plan / deprecated / `-lora` filters, last-good cache |
@@ -67,8 +67,8 @@ Each provider is exposed with **a single wildcard** entry in `model_list`:
   id `openai/gpt-oss-120b` (the capture strips the prefix).
 - With `litellm_settings.check_provider_endpoint: true`, `/v1/models` and
   `/model/info` expose the endpoint's **real** model list: if a provider's
-  models change, litellm stays up to date (essential for `cheap/*` and
-  `openrouter/*`, whose lists follow the upstream).
+  models change, litellm stays up to date (essential for `openrouter/*`,
+  whose list follows the upstream).
 
 ### Why the gateways exist
 
@@ -253,10 +253,11 @@ Ollama endpoint left anywhere in this stack.
 **`ollama-cloud/*` (ollama.com) is a separate cloud provider**, never routed
 through a local gateway, and is untouched.
 
-The cheap stack on the Orange Pi (`cheap/*`, `embedding-model-cheap`) is **not**
-part of any chat chain: it is an extra set of endpoints (user request
-2026-11-25 explicitly rejected a `hybrid-model` hop: 4096/12288 contexts and a
-slow CPU must not delay the cloud fallbacks).
+The cheap stack on the Orange Pi (`cheap/auto`, plus `embedding-model-cheap`)
+is **not** part of any chat chain: it is an extra set of endpoints (user
+request 2026-11-25 explicitly rejected a `hybrid-model` hop: a 16384-token
+context and a slow CPU must not delay the cloud fallbacks). Since 2026-11-30
+the wildcard is gone and only the orchestrator is exposed (user request).
 
 - **`synthetic/*`** → **no fallback** (user request 2026-10-28: `local-model`
   removed from every `synthetic/*` chain, right after `small-model` on
@@ -296,8 +297,11 @@ slow CPU must not delay the cloud fallbacks).
   also wired statically in `router_settings.fallbacks` because the Redis
   semantic cache embeds from an **internal** `aembedding()` call with no
   per-request kwargs: see *Semantic cache* below.
-- **`cheap/*`** (Orange Pi models) → **no fallback**: extra endpoints, not a
-  step of any chain.
+- **`cheap/auto`** (Orange Pi orchestrator) → **no static fallback**: extra
+  endpoint, not a step of any chain. Since 2026-11-29 its *own* failing
+  requests hop to the dynamic free reserves (`_cheap_reserves`: one free name
+  per pool — `openrouter/free`, `ollama-cloud`, `groq`, `gemini`,
+  `cloudflare`) instead of surfacing the upstream 500.
 - **`llama-swap/*` media models** (`img-*`, `vid-*`, `tts-*`, `music-*`) →
   **no fallback at all** (user request 2026-10-16). An image, a video, a
   speech sample or a music track cannot be produced by a chat model, so any
@@ -309,7 +313,7 @@ slow CPU must not delay the cloud fallbacks).
   **worker pool** (`_worker_pool`), where their local-hardware tier would
   otherwise rank them first as compression workers.
 - **Everything else** (`groq/*`, `gemini/*`, `cloudflare/*`, `openrouter/*`,
-  `openrouter/free`, `ollama-cloud/*`, `cheap/*`, and any future prefix)
+  `openrouter/free`, `ollama-cloud/*`, and any future prefix)
   → **no fallback**.
 
 ⚠️ Fallback keys in litellm do **not** support wildcards
@@ -548,9 +552,10 @@ whose real Groq context is 131072 even though the `groq/*` wildcard declares
 262144 as the ceiling for its largest model; 4096 for `embedding-model` (both
 hosts run `--ctx-size 4096` on a **single slot** since 2026-11-25 — the 29
 dropped `-np 2` that day, so the per-request ceiling is unchanged from the old
-8192/2-slot layout, and the Pi was already `--parallel 1`); 4096 for `cheap/*` as the group floor — `llm-router` **does**
-expose `context_length` per model, so `cheap/reasoner` and `cheap/auto` get
-their real 12288 from the listing; 262144 for `openrouter/*`,
+8192/2-slot layout, and the Pi was already `--parallel 1`); 16384 for
+`cheap/auto` as the static floor — `llm-router` **does** expose
+`context_length` per model, so `cheap/auto` gets its real 16384 from the
+listing (and declares it as `model_info.max_input_tokens`); 262144 for `openrouter/*`,
 `groq/*`, `gemini/*`, `ollama-cloud/*`). Specific
 entries are matched before generic prefixes.
 

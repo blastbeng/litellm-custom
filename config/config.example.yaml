@@ -257,36 +257,47 @@ model_list:
       # (audiocpp_server: musica/canzoni via /v1/audio/speech)
       mode: audio_speech
 
-  # --- Modelli del "cheap stack" (Orange Pi Zero 3W, 192.168.1.142) ------
+  # --- Orchestratore del "cheap stack" (Orange Pi Zero 3W, 192.168.1.142) ---
   # L'Ollama LOCALE del PC e' stato RIMOSSO del tutto il 2026-11-25 (servizi
   # ollama-gate/ollama-gw eliminati, wildcard ollama/* eliminata): l'unico
   # Ollama che resta e' "ollama-cloud/*" (ollama.com, provider cloud).
   # Un solo endpoint (llm-router su :10000, vedi llama-gate-cheap in
   # docker-compose.yml) che inoltra a llama-swap (:10001) e che su
   # GET /v1/models restituisce TUTTI i modelli di llama-swap PIU' il modello
-  # sintetico "auto" -> con check_provider_endpoint: true il listing e'
-  # DINAMICO (aggiungere/togliere un modello sul 142 non tocca questa config).
-  # Nome pubblico "cheap/<id nativo>": cheap/reasoner, cheap/vision,
-  # cheap/embedding-model, cheap/auto; llm-router inoltra 1:1 ogni id non
-  # magic (auto/router/orchestrator), es. cheap/bolt o cheap/router (fast tier).
-  # L'embedding ha anche l'entry esplicita embedding-model-cheap (nome
-  # stabile per il fallback della semantic cache): cheap/embedding-model e'
-  # un alias in piu', escluso da riserve e worker dai filtri non-chat.
-  # NESSUN FALLBACK (richiesta utente 2026-11-25): endpoint aggiuntivi, NON
-  # un gradino della catena di hybrid-model.
-  # Contesto REALE per-modello dal listing (_DYN_CTX); floor statico della
-  # wildcard in reasoning_clamp (CONTEXT_BY_PREFIX "cheap/" = 4096).
-  - model_name: cheap/*
+  # sintetico "auto". Da qui passa un solo nome (entry ESPLICITA, non piu'
+  # wildcard): il listing non genera piu' modelli, serve solo a reasoning_clamp
+  # per leggere il contesto reale (_DYN_CTX) e la capacita' vision.
+  # Da qui passa UN SOLO modello (richiesta utente 2026-11-30): l'orchestratore
+  # "auto", che sceglie lui il modello nativo adatto. La vecchia wildcard
+  # "cheap/*" e' stata RIMOSSA: i modelli nativi (chat/deep/extract/rag/tool/
+  # vision e gli alias router/bolt) NON sono piu' nomi pubblici di litellm.
+  # L'embedding ha la sua entry esplicita embedding-model-cheap qui sopra
+  # (nome stabile per il fallback della semantic cache) e non passa da qui.
+  # NESSUN FALLBACK statico (richiesta utente 2026-11-25): endpoint
+  # aggiuntivo, NON un gradino della catena di hybrid-model; la rete di
+  # sicurezza per-request (riserve FREE dinamiche) e' in reasoning_clamp.
+  # Contesto: 16384 dichiarati da llm-router per "auto", esposti in
+  # model_info.max_input_tokens e riletti DAL VIVO dal listing (_DYN_CTX, che
+  # ha la precedenza); floor statico nella voce "cheap/" di CONTEXT_BY_PREFIX.
+  - model_name: cheap/auto
     litellm_params:
-      model: openai/*
+      # "auto" e' un magic-id di llm-router (orchestratore), non un modello di
+      # llama-swap: litellm inoltra model="auto" all'upstream.
+      model: openai/auto
       api_base: http://llama-gate-cheap/v1
       api_key: dummy
       # Host 24/7 su rete domestica: host irraggiungibile -> la gate 503a
       # in ~2s; host acceso -> inferenza piccola ma lenta, stesso tetto.
       timeout: 1800
     model_info:
-      # Nessun supports_vision: model_info vale per TUTTA la wildcard e
-      # dichiarare vision sui modelli di testo sarebbe falso.
+      # Contesto REALE dell'orchestratore (listing del 142: auto = 16384).
+      # Nessun supports_vision: il flag non serve a instradare e il modello
+      # effettivo dietro "auto" cambia.
+      # 16384 = contesto REALE (listing del 142); max_output_tokens a meta'
+      # finestra, cosi' un client che chiede il massimo lascia spazio al
+      # prompt (senza, litellm lo specchierebbe sull'input).
+      max_input_tokens: 16384
+      max_output_tokens: 8192
 
   # --- Modelli synthetic.new: ENTRY ESPLICITE (2026-10-06) ---
   # Direttiva utente: litellm deve SEMPRE esporre il contesto corretto per
@@ -777,16 +788,16 @@ litellm_settings:
   #   /v1/images/generations e /v1/audio/speech: l'errore dell'upstream va
   #   al client cosi' com'e'. Il prefisso copre tutte e quattro le wildcard
   #   media; i modelli CHAT di llama-swap non hanno prefisso)
-  # - cheap/* -> riserve FREE dinamiche (_cheap_reserves in reasoning_clamp,
-  #   un nome per pool: openrouter/free, ollama-cloud, groq, gemini,
-  #   cloudflare). Restano endpoint AGGIUNTIVI sul 142, NON un gradino delle
-  #   catene (richiesta utente 2026-11-25), ma dal 2026-11-29 una loro
+  # - cheap/auto (Orange Pi 142) -> riserve FREE dinamiche (_cheap_reserves in
+  #   reasoning_clamp, un nome per pool: openrouter/free, ollama-cloud, groq,
+  #   gemini, cloudflare). E' un endpoint AGGIUNTIVO, NON un gradino delle
+  #   catene (richiesta utente 2026-11-25), ma dal 2026-11-29 una sua
   #   richiesta che fallisce ripiega sul cloud gratuito invece di riportare
   #   l'errore: incidente Open WebUI del 29/11 (cheap/auto -> 500 di
   #   llama-server "Failed to parse tool call arguments as JSON" su una
   #   history con un tool_call troncato, 4 tentativi identici sul 142).
-  #   Fuori restano le richieste senza `messages` (embedding/media) e
-  #   cheap/embedding-model: un target CHAT li' sarebbe un 400.
+  #   Fuori restano le richieste senza `messages` (embedding/media): un target
+  #   CHAT li' sarebbe un 400.
   # - TUTTI gli altri (groq/*, gemini/*, openrouter/*, openrouter/free,
   #   ollama-cloud/*, cloudflare/*) -> NESSUN fallback
   # Le chiavi dei fallback in litellm NON supportano wildcard

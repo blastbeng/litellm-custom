@@ -18,7 +18,7 @@ xhigh/max vengono ridotti al massimo valore supportato dal provider.
   high/max); senza lista pubblica viene RIMOSSO e vale il default
   Cloudflare (verificato 2026-11-18: qwen3.8-27b rifiuta "high",
   gpt-oss-120b rifiuta "xhigh", glm-4.7-flash rifiuta none/max/xhigh).
-- Gli altri modelli (synthetic/*, openrouter/*, ollama-cloud/*, cheap/*,
+- Gli altri modelli (synthetic/*, openrouter/*, ollama-cloud/*, cheap/auto,
   locale) non vengono toccati: il loro default xhigh sta gia' in config.yaml.
 
 POLICY FALLBACK per-modello (richiesta utente 2026-10-02, wildcard-safe):
@@ -82,17 +82,20 @@ self.fallbacks)):
   llama-swap aggiungera' in futuro senza toccare la config - mentre i
   modelli CHAT di llama-swap hanno nomi senza prefisso e restano nelle
   catene qui sopra. Vedi LLAMA_SWAP_MEDIA_PREFIX)
-- cheap/* (Orange Pi 142) -> riserve free dinamiche (_cheap_reserves:
+- cheap/auto (Orange Pi 142) -> riserve free dinamiche (_cheap_reserves:
   openrouter/free, ollama-cloud, groq, gemini, cloudflare, un nome per pool).
-  Restano endpoint AGGIUNTIVI, non un gradino delle catene altrui (richiesta
-  utente 2026-11-25), ma dal 2026-11-29 una loro richiesta che FALLISCE
+  E' un endpoint AGGIUNTIVO, non un gradino delle catene altrui (richiesta
+  utente 2026-11-25), ma dal 2026-11-29 una sua richiesta che FALLISCE
   ripiega sul cloud gratuito invece di riportare l'errore: incidente Open
   WebUI del 29/11, `cheap/auto` -> 500 di llama-server ("Failed to parse tool
   call arguments as JSON", history con un tool_call troncato) e 4 tentativi
   identici sul 142 ("no fallback model group was found"). Nessun gradino
   locale: se il 142 non risponde, PC e synthetic* non sono il cheap stack e
   competerebbero con la macchina che sta gia' servendo. Restano fuori le
-  richieste senza `messages` (embedding/media) e `cheap/embedding-model`.
+  richieste senza `messages` (embedding/media): un target CHAT sarebbe 400.
+  Dal 2026-11-30 e' l'UNICO nome pubblico del 142 (richiesta utente): la
+  wildcard `cheap/*` e' stata rimossa da config, i modelli nativi di
+  llama-swap non sono piu' chiamabili da litellm.
 - TUTTI gli altri (groq/*, gemini/*, openrouter/*, openrouter/free,
   ollama-cloud/* e QUALSIASI prefisso futuro)
   -> []: nessun fallback (richiesta utente 2026-10-25). La catch-all
@@ -476,11 +479,14 @@ CONTEXT_BY_PREFIX = (
     ("synthetic/hf:nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-NVFP4", 262144),
     ("synthetic/hf:nomic-ai/nomic-embed-text-v1.5", 8192),
     ("synthetic/", 131072),  # floor per id synthetic NON in tabella
-    # Cheap stack del 142: floor = MINIMO vero del gruppo (router e vision
-    # dichiarano 4096; reasoner e "auto" 12288, embedding 4096). I valori
-    # REALI per-modello arrivano dal listing (_DYN_CTX: contesto letto da
-    # llm-router, che lo inoltra da llama-swap) e vincono su questo floor.
-    ("cheap/", 4096),
+    # Cheap stack del 142: dal 2026-11-30 l'UNICO nome pubblico e' cheap/auto
+    # (la wildcard cheap/* e' stata rimossa). "auto" e' l'orchestratore di
+    # llm-router: il listing del 142 gli dichiara 16384 token, che e' anche
+    # il valore di model_info.max_input_tokens in config.yaml. Questo entry
+    # resta il floor STATICO (ultima spiaggia: listing e /v1/models
+    # irraggiungibili); il valore REALE arriva da _DYN_CTX (listing letto dal
+    # thread daemon) e vince sempre su questo.
+    ("cheap/", 16384),
     ("ollama-cloud/", 262144),
     ("openrouter/", 262144),
     # NOTA ordine: gli entry specifici PRIMA del prefisso generico "groq/"
@@ -1061,7 +1067,7 @@ def _worker_too_expensive(model):
 # interna serve un NOME CONCRETO ("groq/openai/gpt-oss-120b"), altrimenti
 # l'upstream riceve model="*" e risponde 400/404. Il listing di ogni
 # gateway (openrouter-gw, groq-gw prefigissano gia' gli id;
-# synthetic/cheap sono upstream diretti -> prefisso aggiunto qui) e'
+# synthetic e' un upstream diretto -> prefisso aggiunto qui) e'
 # la stessa fonte usata dall'import automatico dei modelli in config.
 WILDCARD_LIST_TIMEOUT_S = 8
 WILDCARD_CACHE_TTL_S = 600
@@ -4154,6 +4160,8 @@ class ReasoningClamp(CustomLogger):
             # ma una sua richiesta che fallisce ora ripiega sui pool GRATIS,
             # risolti per-request come per hybrid-model: un 500 in
             # render-template o un Pi spento non arrivano piu' al client.
+            # Dal 2026-11-30 il prefisso copre solo `cheap/auto` (wildcard
+            # rimossa): il ramo resta per non perdere la rete di sicurezza.
             # Nessun gradino locale: se il 142 non risponde, il PC o
             # synthetic* non sono "il cheap stack", e l'unica rete che non
             # compete con la macchina che sta gia' servendo e' il cloud free.
@@ -4176,7 +4184,7 @@ class ReasoningClamp(CustomLogger):
                 self._estimate_prompt_tokens(data), _request_has_image(data))
         else:
             # TUTTI gli altri (groq/*, gemini/*, openrouter/*,
-            # openrouter/free, ollama-cloud/*, cheap/* e qualunque prefisso
+            # openrouter/free, ollama-cloud/*, cheap/auto e qualunque prefisso
             # futuro): NESSUN fallback (richiesta utente
             # 2026-10-25: la catch-all "*": ["small-model"] e' stata rimossa).
             data["fallbacks"] = []
@@ -4452,8 +4460,9 @@ class ReasoningClamp(CustomLogger):
         Cosa NON deve passare di qui:
           - le richieste senza `messages` (embedding: `input`; media): un
             modello CHAT su /v1/embeddings o /v1/audio e' un 400 certo;
-          - i nomi non-chat della wildcard (`cheap/embedding-model`), che
-            restano senza fallback come le altre entry embedding.
+          - i nomi non-chat (filtro NON_CHAT_WORKER_SUBSTRINGS): dal
+            2026-11-30 il 142 espone solo `cheap/auto`, ma la guardia resta
+            per i nomi embedding/media che arrivassero in futuro.
         Non solleva mai: senza listing torna [] e la richiesta resta senza
         ripiego, esattamente come prima."""
         try:
