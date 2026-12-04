@@ -430,6 +430,17 @@ CONTEXT_BY_PREFIX = (
     # (syn:small:text). Duplicato in PINNED_CONTEXT (unica fonte usata da
     # _window_for, che consulta questo valore solo come ultima spiaggia).
     ("hybrid-model", 196608),
+    # GRUPPO hybrid-small-model: 196608 = il MINIMO vero tra i membri
+    # (syn:small:text). Serve l'entry ESATTA perche' il match a prefisso
+    # "hybrid-model" qui sopra NON cattura "hybrid-small-model". Duplicato in
+    # PINNED_CONTEXT, che _window_for consulta per primo.
+    ("hybrid-small-model", 196608),
+    # Membri del gruppo piccolo (deployment dedicati: stessi upstream dei
+    # gemelli synthetic/syn:small:* ma nome diverso, vedi config.yaml). Per il
+    # contesto REALE vale comunque il listing di litellm (_window_for legge
+    # prima _DYN_CTX e poi il registro); questi sono il floor statico.
+    ("hybrid-small/syn:small:text", 196608),
+    ("hybrid-small/syn:small:vision", 262144),
     # locali: 196608 dal 2026-11-23, ALLINEATI a
     # /home/blast/.config/llama-swap/config.yaml su 192.168.1.29. local-model
     # (Strata, RX 7800 XT): --context 196608 --kv k8v4
@@ -572,6 +583,41 @@ DEFAULT_CONTEXT = 131072  # il piu' piccolo: clamp conservativo per l'ignoto
 # pre-call hook vede il nome mandato dal client: servono entrambi.
 HYBRID_GROUP = "hybrid-model-pool"
 HYBRID_PUBLIC = "hybrid-model"
+# --- hybrid-small-model: i PICCOLI, poi il locale, poi il free --------------
+# Variante "small" di hybrid-model (richiesta utente 2026-12-03): stesso schema
+# (gruppo interno + alias pubblico), ma i membri sono SOLO i due piccoli di
+# synthetic: syn:large:text e local-model NON c'erano gia' nella catena del
+# gruppo e qui non ci sono nemmeno come membri. Flusso voluto dall'utente:
+#   testo  -> syn:small:text   > small-model > riserve free
+#   vision -> syn:small:vision > small-model > riserve free
+# Il primo gradino e' il MEMBRO scelto da async_filter_deployments in base alla
+# capacita' della richiesta; small-model NON e' un membro, e' solo il primo hop
+# della catena: cosi' la priorita' resta STRETTA (niente split di carico sul
+# locale, che e' single-slot) e un fallimento di small-model non si ri-tenta da
+# se stesso. Un solo ordine di catena per entrambe le capacita': small-model
+# dichiara supports_vision: true, quindi serve anche le richieste con immagine.
+HYBRID_SMALL_GROUP = "hybrid-small-model-pool"
+HYBRID_SMALL_PUBLIC = "hybrid-small-model"
+# Membri del gruppo per CAPACITA' (l'ordine e' la priorita'). NON sono i
+# gemelli SYN_SMALL_*: litellm 1.111 rifiuta lo stesso model_name in due
+# routing_group all'avvio (2026-12-03: il proxy non partiva), quindi il pool
+# piccolo ha due deployment PROPRI in model_list che puntano allo stesso
+# upstream (hybrid-small/syn:small:text|vision).
+HYBRID_SMALL_TEXT = ("hybrid-small/syn:small:text",)
+HYBRID_SMALL_VISION = ("hybrid-small/syn:small:vision",)
+# Questi due deployment NON sono modelli pubblici: la vetrina del pool piccolo
+# e' il nome del gruppo (alias hybrid-small-model) e i membri esistono solo per
+# dare al gruppo deployment propri (vedi config.yaml). async_filter_listed_models
+# li toglie da /v1/models e /model/info. NON si nasconde MAI il nome del GRUPPO:
+# litellm espande la listing agli alias e il nome pubblico sparirebbe (vedi la
+# nota in async_filter_listed_models).
+INTERNAL_LISTING_HIDDEN = frozenset(HYBRID_SMALL_TEXT + HYBRID_SMALL_VISION)
+# Primo hop della catena, PRIMA delle riserve free (HYBRID_RESERVE_POOLS).
+HYBRID_SMALL_CHAIN = ("small-model",)
+# Tutti i nomi che sono un GRUPPO pubblico: per i guard che non devono MAI
+# segnare a quota / in quarantena il punto di ingresso pubblico di un gruppo.
+HYBRID_ALL = (HYBRID_PUBLIC, HYBRID_GROUP,
+              HYBRID_SMALL_PUBLIC, HYBRID_SMALL_GROUP)
 # Tier 1 = QUALITA' PRIMA. L'ordine e' la priorita' a carico zero (least-busy
 # tie-break sul primo indice): syn:large:text primario. local-model resta
 # SECONDARIO: subentra quando il primario e' occupato (split sotto
@@ -608,7 +654,11 @@ HYBRID_SPLIT_WEIGHTS = {"synthetic/syn:large:text": 0.6,
 # riporta il MASSIMO tra i membri (524288). Dimensionare la cascata su 524288
 # manderebbe prompt oltre la finestra di syn:small:text (400 upstream) e
 # produrrebbe max_tokens che i membri cloud rifiutano.
-PINNED_CONTEXT = {HYBRID_PUBLIC: 196608, HYBRID_GROUP: 196608}
+# hybrid-small-model: STESSO numero perche' il minimo vero dei suoi membri
+# (syn:small:text) e' di nuovo 196608; syn:small:vision ne ammetterebbe 262144
+# ma il gruppo non puo' promettere il massimo dei membri (vedi sopra).
+PINNED_CONTEXT = {HYBRID_PUBLIC: 196608, HYBRID_GROUP: 196608,
+                  HYBRID_SMALL_PUBLIC: 196608, HYBRID_SMALL_GROUP: 196608}
 # Riserve di ULTIMA RISORSA (free): le wildcard NON possono essere membri di
 # un routing_group - il pattern verrebbe scelto alla lettera e all'upstream
 # arriverebbe model="*" (400, misurato). Si espandono per-request dai listing
@@ -643,7 +693,8 @@ HYBRID_CHAIN_VISION = (SYN_SMALL_VISION, "small-model")
 
 
 def _register_hybrid_listing():
-    """Pubblica i limiti di hybrid-model in /v1/models.
+    """Pubblica i limiti dei gruppi (hybrid-model, hybrid-small-model) in
+    /v1/models.
 
     Un routing_group NON ha deployment, quindi il listing_info del registro e'
     None e /v1/models pubblicava il nome SENZA max_input_tokens/
@@ -683,9 +734,17 @@ def _register_hybrid_listing():
             "supports_response_schema": True,
             "supports_reasoning": True,
         }
+        # hybrid-small-model: stesso contesto (196608 = il minimo vero dei due
+        # membri, PINNED_CONTEXT), ma output a 65536 perche' E' il tetto dei
+        # suoi membri (syn:small:text e syn:small:vision dichiarano entrambi
+        # 65536): qui non c'e' nessun membro da 131072 come in hybrid-model,
+        # quindi pubblicare 131072 significherebbe promettere di piu'.
+        _caps_small = dict(_caps, max_output_tokens=65536, max_tokens=65536)
         _litellm.register_model({
             HYBRID_PUBLIC: dict(_caps),
             HYBRID_GROUP: dict(_caps),
+            HYBRID_SMALL_PUBLIC: dict(_caps_small),
+            HYBRID_SMALL_GROUP: dict(_caps_small),
         })
     except Exception as _err:      # mai bloccare l'import della callback
         print(f"[reasoning_clamp] register_model({HYBRID_PUBLIC}) fallita: "
@@ -815,6 +874,13 @@ COMPACTOR_OVERRIDE = {
     # invece di fallire (richiesta utente 2026-11-23). Il primo che regge il
     # corpo viene usato; il resto della cascata resta invariato.
     "hybrid-model": ("small-model", "synthetic/syn:small:text"),
+    # hybrid-small-model (utente 2026-12-03): stessa catena del gruppo maggiore.
+    # Il primario del gruppo E' syn:small:text, ma lasciar compattare "al
+    # modello della richiesta" vorrebbe dire mandare la sintesi a un gruppo da
+    # UN solo membro utile e senza catena (le chiamate interne della cascata
+    # hanno fallbacks=[]: richiesta utente 2026-10-28): il locale per primo, il
+    # cloud piccolo dietro, cosi' la compattazione non muore con un membro.
+    HYBRID_SMALL_PUBLIC: ("small-model", "synthetic/syn:small:text"),
 }
 COMPACTOR_TIMEOUT_S = 45
 # Timeout per un compattatore DELEGATO (COMPACTOR_OVERRIDE): il locale che
@@ -1611,7 +1677,7 @@ def _quota_note(model):
     if not model:
         return
     name = str(model)
-    if name in (HYBRID_PUBLIC, HYBRID_GROUP):
+    if name in HYBRID_ALL:
         return
     now = time.monotonic()
     with _QUOTA_LOCK:
@@ -2380,11 +2446,13 @@ class ReasoningClamp(CustomLogger):
         for pref, ctx in CONTEXT_BY_PREFIX:
             if model.startswith(pref):
                 return ctx
-        # Il routing_group interno ("hybrid-model-pool") non ha entry nella
-        # tabella statica: pinnare il contesto del gruppo (196608) anche qui,
-        # altrimenti il clamp lavorerebbe con DEFAULT_CONTEXT 131072.
-        if model in (HYBRID_PUBLIC, HYBRID_GROUP):
-            return PINNED_CONTEXT[HYBRID_PUBLIC]
+        # I routing_group interni ("hybrid-model-pool",
+        # "hybrid-small-model-pool") non hanno entry nella tabella statica:
+        # pinnare il contesto del gruppo anche qui, altrimenti il clamp
+        # lavorerebbe con DEFAULT_CONTEXT 131072.
+        pinned = PINNED_CONTEXT.get(model)
+        if pinned:
+            return pinned
         return DEFAULT_CONTEXT
 
     def _window_for(self, model):
@@ -4431,6 +4499,18 @@ class ReasoningClamp(CustomLogger):
             # listing in cache.
             data["fallbacks"] = self._hybrid_chain(
                 self._estimate_prompt_tokens(data), _request_has_image(data))
+        elif model in (HYBRID_SMALL_PUBLIC, HYBRID_SMALL_GROUP):
+            # CATENA di hybrid-small-model (richiesta utente 2026-12-03): il
+            # membro del gruppo - syn:small:text sul testo, syn:small:vision su
+            # una richiesta con immagine - poi small-model, poi le riserve free.
+            # Stessa meccanica del gruppo maggiore (id CONCRETI risolti
+            # per-request dai listing in cache: un nome wildcard qui manderebbe
+            # model="*" all'upstream, 400), ma l'ordine dei gradini locali e'
+            # solo HYBRID_SMALL_CHAIN: local-model e syn:large:text non fanno
+            # parte di questo gruppo.
+            data["fallbacks"] = self._hybrid_chain(
+                self._estimate_prompt_tokens(data), _request_has_image(data),
+                order=HYBRID_SMALL_CHAIN)
         else:
             # TUTTI gli altri (groq/*, gemini/*, openrouter/*,
             # openrouter/free, ollama-cloud/*, cheap/auto e qualunque prefisso
@@ -4439,13 +4519,17 @@ class ReasoningClamp(CustomLogger):
             data["fallbacks"] = []
         # --- reasoning_effort per-provider ---
         eff = data.get("reasoning_effort")
-        if model in (HYBRID_PUBLIC, HYBRID_GROUP):
+        if model in HYBRID_ALL:
             # Il gruppo mescola provider con vocabolari diversi e il membro lo
             # si scopre solo DOPO la selezione, non qui: "xhigh"/"max" NON sono
             # validi su Gemini (che accetta high/medium/low/minimal/none),
             # quindi si normalizza a "high" - valore accettato da tutti i
-            # membri. Nessuna INIEZIONE quando il client non manda nulla:
-            # resta il default del membro scelto (richiesta utente 2026-11-23).
+            # membri. Vale anche per hybrid-small-model: il suo primario
+            # syn:small:text NON elenca xhigh tra gli effort (tabella
+            # EFFORTS_BY_MODEL), quindi "high" e' l'unico tetto onesto per
+            # entrambi i membri. Nessuna INIEZIONE quando il client non manda
+            # nulla: resta il default del membro scelto (richiesta utente
+            # 2026-11-23).
             if eff in ("xhigh", "max"):
                 data["reasoning_effort"] = "high"
         if model.startswith("groq/"):
@@ -4546,7 +4630,7 @@ class ReasoningClamp(CustomLogger):
         # dalla listing il punto di ingresso pubblico, mentre il gruppo ha
         # ancora membri sani. Il membro che ha fallito si segna a parte, con
         # il suo nome concreto (vedi async_post_call_failure_deployment_hook).
-        if kind and requested not in (HYBRID_PUBLIC, HYBRID_GROUP):
+        if kind and requested not in HYBRID_ALL:
             _quar_note_fail(requested, kind)
         return None
 
@@ -4576,8 +4660,15 @@ class ReasoningClamp(CustomLogger):
             pass
         return None
 
-    def _hybrid_chain(self, needed_tokens, wants_image):
-        """CATENA di ripiego di hybrid-model: i NOSTRI locali, poi le riserve free.
+    def _hybrid_chain(self, needed_tokens, wants_image, order=None):
+        """CATENA di ripiego di un gruppo: i NOSTRI modelli, poi le riserve free.
+
+        `order` = i gradini LOCALI/propri del gruppo (default:
+        HYBRID_CHAIN_TEXT/VISION di hybrid-model). hybrid-small-model passa
+        HYBRID_SMALL_CHAIN: li' il primo gradino e' solo small-model, perche'
+        syn:small:text e syn:small:vision sono gia' i membri del gruppo e
+        syn:large:text/local-model non ne fanno parte (richiesta utente
+        2026-12-03).
 
         Ordine voluto (richiesta utente 2026-11-24): finito il quota dei
         provider a pagamento, la richiesta deve finire sui nostri modelli
@@ -4598,7 +4689,8 @@ class ReasoningClamp(CustomLogger):
         free tutti fuori contesto), e il router chiude con l'errore del membro
         scelto, come faceva prima di questa catena."""
         chain = []
-        order = HYBRID_CHAIN_VISION if wants_image else HYBRID_CHAIN_TEXT
+        order = order or (HYBRID_CHAIN_VISION if wants_image
+                          else HYBRID_CHAIN_TEXT)
         try:
             with _PROXY_MODELS_LOCK:
                 known = dict(_PROXY_MODELS_CACHE["models"])
@@ -4765,7 +4857,7 @@ class ReasoningClamp(CustomLogger):
             # litellm risolve il model_group_alias PRIMA della selezione: qui
             # arriva il nome del GRUPPO. Si accetta anche il nome pubblico per
             # robustezza (se un giorno l'alias sparisce dalla config).
-            if str(model or "") not in (HYBRID_GROUP, HYBRID_PUBLIC):
+            if str(model or "") not in HYBRID_ALL:
                 return healthy_deployments
             deps = [d for d in (healthy_deployments or [])
                     if isinstance(d, dict)]
@@ -4799,6 +4891,30 @@ class ReasoningClamp(CustomLogger):
             def _ordered(order):
                 # ordine = PRIORITA' delle costanti, non quello della config
                 return [by_name[n] for n in order if n in by_name]
+
+            if str(model or "") in (HYBRID_SMALL_GROUP, HYBRID_SMALL_PUBLIC):
+                # hybrid-small-model (utente 2026-12-03): UN solo tier, scelto
+                # dalla CAPACITA' della richiesta - syn:small:text sul testo,
+                # syn:small:vision su una richiesta con immagine (il filtro
+                # nativo/qui sopra ha gia' scartato il text-only se ci sono
+                # immagini). Piccoli senza tier di qualita' sopra: non ci sono
+                # syn:large:text ne' local-model. Nessuno split pesato (nessun
+                # peso in HYBRID_SPLIT_WEIGHTS per questi nomi): la priorita'
+                # resta STRETTA, a carico zero least-busy prende il primo indice
+                # e la conversazione resta sullo stesso modello (caching
+                # intatto); gli altri gradini - small-model, poi le riserve free
+                # - appartengono alla catena per-request, non alla selezione.
+                chosen = _ordered(HYBRID_SMALL_VISION if wants_image
+                                  else HYBRID_SMALL_TEXT) or eligible
+                state = (len(chosen), len(eligible))
+                if state != _HYBRID_TIER_STATE[0]:
+                    _HYBRID_TIER_STATE[0] = state
+                    print(f"[reasoning_clamp] {HYBRID_SMALL_PUBLIC}: membro "
+                          f"{str(chosen[0].get('model_name') or '?')} su "
+                          f"{len(eligible)} sani "
+                          f"({'vision' if wants_image else 'testo'})",
+                          flush=True)
+                return chosen
 
             tier1 = _ordered(HYBRID_TIER1)
             # Il tier 2 dipende dalla CAPACITA' della richiesta (utente
@@ -4851,16 +4967,22 @@ class ReasoningClamp(CustomLogger):
         # (_names_hidden_by_listing_callbacks), quindi nascondere il gruppo
         # faceva sparire hybrid-model da /v1/models (misurato): il nome
         # interno resta visibile, e' solo una entry in piu'.
-        hidden = {n for n in model_names if _quarantined(n)}
+        quar = {n for n in model_names if _quarantined(n)}
+        # Membri INTERNI del pool piccolo (INTERNAL_LISTING_HIDDEN): non sono
+        # modelli pubblici, la vetrina e' il gruppo. Si tolgono SOLO loro: il
+        # nome del gruppo e i nomi pubblici restano, perche' nascondere il
+        # target di un alias lo fa sparire dalla listing (nota sopra).
+        hidden = quar | INTERNAL_LISTING_HIDDEN
         if not hidden:
             return model_names
-        # log solo quando l'insieme CAMBIA: /v1/models viene interrogato di
-        # continuo dalle UI e un print per chiamata sarebbe rumore
-        if hidden != _QUAR_LAST_HIDDEN[0]:
-            _QUAR_LAST_HIDDEN[0] = hidden
-            shown = ", ".join(sorted(hidden)[:5])
-            more = "..." if len(hidden) > 5 else ""
-            print(f"[reasoning_clamp] listing: {len(hidden)} modelli in "
+        # log solo quando l'insieme delle QUARANTENE cambia: /v1/models viene
+        # interrogato di continuo dalle UI e un print per chiamata sarebbe
+        # rumore (i membri interni sono fissi, non meritano una riga)
+        if quar != _QUAR_LAST_HIDDEN[0]:
+            _QUAR_LAST_HIDDEN[0] = quar
+            shown = ", ".join(sorted(quar)[:5])
+            more = "..." if len(quar) > 5 else ""
+            print(f"[reasoning_clamp] listing: {len(quar)} modelli in "
                   f"quarantena nascosti ({shown}{more})", flush=True)
         return [n for n in model_names if n not in hidden]
 

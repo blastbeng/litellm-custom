@@ -242,8 +242,10 @@ models: PC off → 503 in ~2s, huge model loading → up to 30 min.
 standalone model that can be called directly with **no** fallback. Since
 2026-11-24 it is the **local step** of three chains only:
 `synthetic/syn:small:text`, `synthetic/syn:small:vision` (chains identical) and
-the vision branch of `hybrid-model` (`HYBRID_CHAIN_VISION`). When a chain is
-exhausted, the upstream error reaches the client unchanged.
+the vision branch of `hybrid-model` (`HYBRID_CHAIN_VISION`). Since 2026-12-03
+it is also the **first hop** of `hybrid-small-model` on both branches
+(`HYBRID_SMALL_CHAIN`, text and vision). When a chain is exhausted, the
+upstream error reaches the client unchanged.
 
 Local Ollama was **removed from the whole stack**: its model from the
 `syn:small:*` chains on 2026-11-24 (user request: "we use just small-model from
@@ -431,6 +433,53 @@ exhausted. The chain in front of them is
 5xx → 1 allowed fail) and `cooldown_time: 45`, so one infrastructure failure
 moves the request to another member instead of burning the global retries on a
 dead one.
+
+## Hybrid small model (`hybrid-small-model`)
+
+Smaller variant of the group above (user request 2026-12-03): same machinery
+(internal `routing_group` + public alias, priority imposed by
+`async_filter_deployments`, per-request free reserves), but **without**
+`syn:large:text` and **without** `local-model` — neither as members nor as
+chain steps.
+
+| Member | Upstream | Context (input) | Vision | Role |
+|---|---|---|---|---|
+| `hybrid-small/syn:small:text` | `openai/syn:small:text` | 196608 | **no** | text requests |
+| `hybrid-small/syn:small:vision` | `openai/syn:small:vision` | 262144 | yes | image requests |
+
+Flow: `hybrid-small/syn:small:text` (text) / `hybrid-small/syn:small:vision`
+(image) → **`small-model`** → free reserves (`openrouter/free`,
+`ollama-cloud`, `groq`, `gemini`, `cloudflare`, one healthy concrete id per
+pool, vision-filtered).
+
+**Why two extra deployments.** litellm 1.111 validates `routing_groups` at
+startup and refuses a `model_name` that appears in two groups (`routing_groups:
+... Each model may belong to at most one group`, measured 2026-12-03: the proxy
+did not start). Group rows are the member deployments *renamed* to the group
+name, so every group owns its deployments. `hybrid-small/syn:small:text|vision`
+point at the **same upstream** as the `synthetic/syn:small:*` twins (same
+`api_base`, key and limits) under a different name, so the small pool has its
+own ids/cooldowns and `hybrid-model-pool` is untouched.
+
+* `config.yaml`: `routing_groups: hybrid-small-model-pool` (2 members,
+  `routing_strategy: least-busy`) and
+  `model_group_alias: hybrid-small-model → hybrid-small-model-pool` (needed for
+  `/model/info`).
+* `small-model` is **not** a member, only the first chain hop
+  (`HYBRID_SMALL_CHAIN`): keeping it out of the pool means `least-busy` cannot
+  hand a concurrent request to the single-slot local model instead of the
+  primary, and a `small-model` failure is never re-tried as its own fallback.
+  There is **no weighted split** here (`HYBRID_SPLIT_WEIGHTS` is hybrid-model
+  only): strict priority, failover only.
+* Context pinned to **196608** (`PINNED_CONTEXT` / `CONTEXT_BY_PREFIX`, min real
+  member window); `/v1/models` registration keeps the same input and the honest
+  member output ceiling (65536).
+* `reasoning_effort`: same clamp as hybrid-model (`xhigh`/`max` → `high`) —
+  required here because the text primary `syn:small:text` does not list `xhigh`.
+* Compaction chain: `small-model` then `synthetic/syn:small:text`
+  (`COMPACTOR_OVERRIDE`), same as hybrid-model.
+* Cooldowns: inherited from the member entries (`allowed_fails_policy`,
+  45 s), unchanged.
 
 ## `reasoning_effort` handling (cascade)
 

@@ -389,6 +389,40 @@ model_list:
       max_output_tokens: 65536
       max_tokens: 65536
 
+  # --- hybrid-small-model: deployment PROPRI del gruppo piccolo -----------
+  # litellm 1.111 rifiuta lo stesso model_name in due routing_group ("Each
+  # model may belong to at most one group", misurato il 2026-12-03: il proxy
+  # non partiva) e costruisce le righe di un gruppo rinominando i deployment
+  # membri col nome del gruppo: ogni gruppo possiede i propri. Questi due
+  # puntano allo STESSO upstream dei gemelli synthetic/syn:small:text|vision.
+  - model_name: hybrid-small/syn:small:text
+    litellm_params:
+      model: openai/syn:small:text
+      api_base: https://api.synthetic.new/openai/v1
+      api_key: *synthetic_key
+      max_tokens: 32768
+    model_info:
+      supports_vision: false
+      allowed_fails_policy: *hybrid_cooldown
+      cooldown_time: 45
+      max_input_tokens: 196608
+      max_output_tokens: 65536
+      max_tokens: 65536
+
+  - model_name: hybrid-small/syn:small:vision
+    litellm_params:
+      model: openai/syn:small:vision
+      api_base: https://api.synthetic.new/openai/v1
+      api_key: *synthetic_key
+      max_tokens: 32768
+    model_info:
+      supports_vision: true
+      allowed_fails_policy: *hybrid_cooldown
+      cooldown_time: 45
+      max_input_tokens: 262144
+      max_output_tokens: 65536
+      max_tokens: 65536
+
   - model_name: synthetic/hf:openai/gpt-oss-120b
     litellm_params:
       model: openai/hf:openai/gpt-oss-120b
@@ -865,6 +899,26 @@ router_settings:
           - synthetic/syn:small:vision
           - small-model
         routing_strategy: least-busy
+    # --- hybrid-small-model: solo i piccoli ------------------------------
+    # Variante "small" del gruppo sopra (richiesta utente 2026-12-03): gruppo
+    # interno + alias pubblico, priorita' imposta da async_filter_deployments,
+    # riserve free per-request - ma SENZA syn:large:text e SENZA local-model,
+    # ne' tra i membri ne' tra i gradini.
+    #   testo  -> hybrid-small/syn:small:text
+    #   vision -> hybrid-small/syn:small:vision
+    #   catena -> small-model -> riserve free (openrouter/free, ollama-cloud,
+    #             groq, gemini, cloudflare)
+    # I due membri sono deployment PROPRI del gruppo (stesso upstream dei
+    # gemelli synthetic/syn:small:*): litellm vieta un model_name in due
+    # routing_group.
+    # (HYBRID_SMALL_TEXT/VISION/CHAIN in reasoning_clamp). small-model NON e'
+    # un membro: cosi' least-busy non serve richieste concorrenti con il locale
+    # al posto del primario e un suo fallimento non si ri-tenta da solo.
+      - group_name: hybrid-small-model-pool
+        models:
+          - hybrid-small/syn:small:text
+          - hybrid-small/syn:small:vision
+        routing_strategy: least-busy
   # --- alias PUBBLICO di hybrid-model ------------------------------------
   # /model/info - l'endpoint che AiderDesk interroga per elencare i modelli -
   # contiene SOLO i deployment (registry.all()) e le righe alias: un
@@ -878,8 +932,12 @@ router_settings:
   # reasoning_clamp). L'alias su se stesso NON funziona: litellm avvisa
   # "group_name '...' is shadowed ... not callable until renamed" e non emette
   # righe alias (misurato su 1.111).
+  # hybrid-small-model segue la stessa regola (gruppo interno
+  # hybrid-small-model-pool -> alias pubblico): senza la riga alias esisterebbe
+  # in /v1/models ma NON in /model/info, cioe' invisibile ad AiderDesk.
   model_group_alias:
     hybrid-model: hybrid-model-pool
+    hybrid-small-model: hybrid-small-model-pool
   # enable_pre_call_checks DISATTIVO: con le wildcard i nomi espansi non
   # esistono nel registry statico di litellm e i pre-call checks sollevano
   # ModelNotMappedError PRIMA della chiamata, deviando tutto silenziosamente
