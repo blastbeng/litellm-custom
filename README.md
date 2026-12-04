@@ -474,28 +474,32 @@ own ids/cooldowns and `hybrid-model-pool` is untouched.
 * Context pinned to **196608** (`PINNED_CONTEXT` / `CONTEXT_BY_PREFIX`, min real
   member window); `/v1/models` registration keeps the same input and the honest
   member output ceiling (65536).
-* `reasoning_effort`: same clamp as hybrid-model (`xhigh`/`max` → `high`) —
-  required here because the text primary `syn:small:text` does not list `xhigh`.
+* `reasoning_effort`: same clamp as hybrid-model (`xhigh`/`max` removed so the
+  member default applies) — the group mixes vocabularies, so no single value
+  is safe for every member.
 * Compaction chain: `small-model` then `synthetic/syn:small:text`
   (`COMPACTOR_OVERRIDE`), same as hybrid-model.
 * Cooldowns: inherited from the member entries (`allowed_fails_policy`,
   45 s), unchanged.
 
-## `reasoning_effort` handling (cascade)
+## `reasoning_effort` handling
 
-Rule: default `xhigh` where valid, otherwise fall down (`high`, `medium`, ...).
+Rule (2026-12-04): default `medium` for every model that supports it; when the
+model does not list it, the parameter is **not sent** and the model default
+applies (medium). `xhigh`/`high` are no longer injected by default.
 
 | Provider | Default | Notes |
 |---|---|---|
-| `synthetic/*` | `xhigh` **only if the model supports it** (callback) | supported values come from the live listing (`reasoning_parameters.efforts`, `_DYN_EFFORTS`) with the static `EFFORTS_BY_MODEL` fallback. If `xhigh` is not listed: `high`, else `max` (`high`/`max` are treated as equivalent); if neither is supported the parameter is **not sent**. Unknown models keep the historical `xhigh`. Example: `syn:small:text` gets `high`, `syn:large:vision` gets `high`, `nomic-embed-text` gets nothing |
-| `openrouter/*`, `ollama-cloud/*` | `xhigh` (in config) | accepted by the endpoint (heterogeneous pools: not validable per-model) |
-| `gemini/*` | `high` (callback) | `xhigh` not valid on Gemini; `none/minimal/low/medium` respected; `xhigh/max` → clamped to `high` |
-| `groq/*` | `high` (callback) | only for reasoning models (`openai/gpt-oss-*`, `qwen/*`); for the others (`allam-2-7b`, whisper, ...) the parameter is **removed** (they would 400) |
+| `synthetic/*` | `medium` **only if the model supports it** (callback) | supported values come from the live listing (`reasoning_parameters.efforts`, `_DYN_EFFORTS`) with the static `EFFORTS_BY_MODEL` fallback. If `medium` is not listed the parameter is **not sent**. Unknown models get no parameter. Clients asking `xhigh`/`max` receive `medium` when supported, otherwise nothing. Example: `syn:small:text` gets `medium`; `syn:large:text` and `syn:large:vision` do not list `medium` and get nothing; `nomic-embed-text` gets nothing |
+| `openrouter/*`, `ollama-cloud/*` | `medium` (in config) | accepted by the endpoint (heterogeneous pools: not validable per-model) |
+| `gemini/*` | `medium` (callback) | `xhigh` not valid on Gemini; `none/minimal/low/high` respected; `xhigh/max` → clamped to `medium` |
+| `groq/*` | `medium` (callback) | only for reasoning models (`openai/gpt-oss-*`, `qwen/*`); for the others (`allam-2-7b`, whisper, ...) the parameter is **removed** (they would 400) |
 | `cloudflare/*` | per-model (callback), no static default | Workers AI validates **per model** and the 400 is hard (`gpt-oss-120b` rejects `xhigh`, `qwen3.8-27b` rejects `high`): sent **only** if the listing exposes `supported_efforts` and the value is in it, otherwise **removed** and the Cloudflare default applies |
 
-The client-provided value always wins (clamped if invalid). The synthetic
+Client-provided values win, except `xhigh`/`max` which are always reduced to
+`medium` (or dropped). The synthetic
 default **cannot** live in `litellm_params`: litellm merges those defaults
-*after* the callback hook, so a static `xhigh` overrides the per-model clamp
+*after* the callback hook, so a static value overrides the per-model clamp
 and makes `/v1/messages` fail (see below).
 
 ### `/v1/messages` (Anthropic route)

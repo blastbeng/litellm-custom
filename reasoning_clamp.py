@@ -1,25 +1,28 @@
 """Callback litellm: gestione/cascata di reasoning_effort per provider.
 
-Regola dell'utente: default "xhigh" dove supportato, ma se non valido ->
-"high"; se anche high non fosse valido -> "medium"; ecc. Il valore che
-passa il client (es. da AiderDesk) ha SEMPRE precedenza, con clamp:
-xhigh/max vengono ridotti al massimo valore supportato dal provider.
+Direttiva utente 2026-12-04 (sostituisce quella del 2026-11-14): default
+"medium" per tutti i modelli che lo supportano; altrimenti il parametro NON
+viene inviato e vale il default del modello (che e' medium). Non si inietta
+piu' xhigh/high di default. Il valore che passa il client (es. da AiderDesk)
+ha precedenza (low/high/medium/none restano), ma xhigh/max vengono SEMPRE
+riportati a "medium" - o rimossi se il modello non lo supporta.
 
 - groq/*   : i modelli reasoning (openai/gpt-oss-*, qwen/*) accettano solo
-  low/medium/high -> xhigh/max clamped a "high", default "high".
+  low/medium/high -> xhigh/max clamped a "medium", default "medium".
   Gli ALTRI modelli Groq (allam-2-7b, whisper-*, prompt-guard) rispondono
   400 a QUALSIASI reasoning_effort -> parametro rimosso.
 - gemini/* : valori validi high/medium/low/minimal/none ("xhigh" non
-  esiste) -> xhigh/max clamped a "high"; default "high" se il client non
+  esiste) -> xhigh/max clamped a "medium"; default "medium" se il client non
   passa nulla (gemini e gemma lo accettano tutti).
 - cloudflare/* (Workers AI) : la validazione e' PER-MODELLO e il 400 e'
   secco -> il parametro si manda SOLO se il listing (cloudflare-gw) espone
   supported_efforts e il valore e' tra quelli (xhigh/max scivolano su
-  high/max); senza lista pubblica viene RIMOSSO e vale il default
+  medium); senza lista pubblica viene RIMOSSO e vale il default
   Cloudflare (verificato 2026-11-18: qwen3.8-27b rifiuta "high",
   gpt-oss-120b rifiuta "xhigh", glm-4.7-flash rifiuta none/max/xhigh).
 - Gli altri modelli (synthetic/*, openrouter/*, ollama-cloud/*, cheap/auto,
-  locale) non vengono toccati: il loro default xhigh sta gia' in config.yaml.
+  locale) usano "medium": in config.yaml per openrouter/ollama-cloud, in
+  questa callback per synthetic.
 
 POLICY FALLBACK per-modello (richiesta utente 2026-10-02, wildcard-safe):
 le chiavi dei fallback in config.yaml NON supportano wildcard (litellm
@@ -523,9 +526,9 @@ CONTEXT_BY_PREFIX = (
 )
 
 # --- reasoning_effort SUPPORTATI per-modello (synthetic) ---
-# Direttiva utente 2026-11-14: default "xhigh" SOLO se il modello lo supporta;
-# altrimenti si ripiega su "high" (o "max": i due sono equivalenti, direttiva
-# utente); se nessuno dei due e' supportato il parametro NON viene inviato.
+# Direttiva utente 2026-12-04: default "medium" SOLO se il modello lo
+# supporta; altrimenti il parametro NON viene inviato (vale il default del
+# modello, che e' medium). Niente piu' xhigh/high iniettati di default.
 # Prima di questa tabella xhigh era un default STATICO in litellm_params su
 # TUTTI i modelli synthetic, anche su quelli che non lo elencano (syn:small:
 # text, syn:large:vision, GLM-5.3*, Kimi-K3, ...): comportamento sbagliato e,
@@ -551,10 +554,9 @@ EFFORTS_BY_MODEL = (
     # rimosso). Prima aveva un xhigh copiato per inerzia dagli entry chat.
     ("synthetic/hf:nomic-ai/nomic-embed-text-v1.5", ()),
     # NVIDIA Nemotron: non compare nel listing chat -> SCONOSCIUTO; il ramo
-    # synthetic/ lascia allora il default storico (xhigh).
+    # synthetic/ non inietta allora nulla (vale il default del modello).
 )
-# Direttive equivalenti, in ordine di preferenza (direttiva utente 2026-11-14).
-EFFORT_HIGH_FAMILY = ("high", "max")
+
 DEFAULT_CONTEXT = 131072  # il piu' piccolo: clamp conservativo per l'ignoto
 
 # --- hybrid-model: qualita' prima, split per carico -------------------------
@@ -1391,34 +1393,24 @@ def _efforts_for(model):
 
 
 def _pick_effort(requested, supported):
-    """Applica la direttiva utente 2026-11-14 sul reasoning_effort.
+    """Applica la direttiva utente 2026-12-04 sul reasoning_effort.
 
-    - default (client silenzioso): xhigh se supportato, altrimenti high/max,
-      altrimenti NIENTE parametro;
-    - client esplicito: il valore resta se supportato; xhigh/max scivolano su
-      high/max disponibili, altrimenti il parametro viene DROPPATO (meglio
-      nessun reasoning che un 400);
-    - high e max sono equivalenti: se manca uno dei due vale l'altro.
+    - default (client silenzioso): "medium" se supportato, altrimenti NIENTE
+      parametro (vale il default del modello, che e' medium);
+    - client esplicito: xhigh/max vengono SEMPRE riportati a "medium" (anche
+      quando il modello li elenca: direttiva utente 2026-12-04 "medium per
+      tutto"), altrimenti il parametro viene DROPPATO; low/high/medium/none
+      restano come chiesti;
+    - niente piu' xhigh/high iniettati di default (direttiva 2026-11-14
+      superata).
     """
     if not requested:
-        if "xhigh" in supported:
-            return "xhigh"
-        for e in EFFORT_HIGH_FAMILY:
-            if e in supported:
-                return e
-        return None
+        return "medium" if "medium" in supported else None
     eff = str(requested).strip().lower()
+    if eff in ("xhigh", "max"):
+        return "medium" if "medium" in supported else None
     if eff in supported:
         return eff
-    if eff in ("xhigh", "max"):
-        for e in EFFORT_HIGH_FAMILY:
-            if e in supported:
-                return e
-        return None
-    if eff == "high":
-        for e in EFFORT_HIGH_FAMILY:
-            if e in supported:
-                return e
     return eff
 
 
@@ -4522,23 +4514,22 @@ class ReasoningClamp(CustomLogger):
         if model in HYBRID_ALL:
             # Il gruppo mescola provider con vocabolari diversi e il membro lo
             # si scopre solo DOPO la selezione, non qui: "xhigh"/"max" NON sono
-            # validi su Gemini (che accetta high/medium/low/minimal/none),
-            # quindi si normalizza a "high" - valore accettato da tutti i
-            # membri. Vale anche per hybrid-small-model: il suo primario
-            # syn:small:text NON elenca xhigh tra gli effort (tabella
-            # EFFORTS_BY_MODEL), quindi "high" e' l'unico tetto onesto per
-            # entrambi i membri. Nessuna INIEZIONE quando il client non manda
-            # nulla: resta il default del membro scelto (richiesta utente
-            # 2026-11-23).
+            # validi su Gemini (che accetta high/medium/low/minimal/none) e
+            # "medium" NON e' elencato da syn:large:text / syn:large:vision
+            # (tabella EFFORTS_BY_MODEL) -> nessun valore e' sicuro per TUTTI i
+            # membri. Direttiva utente 2026-12-04: niente reasoning alto
+            # iniettato, quindi xhigh/max vengono RIMOSSI e vale il default
+            # del membro scelto (medium). Nessuna INIEZIONE quando il client
+            # non manda nulla (richiesta utente 2026-11-23).
             if eff in ("xhigh", "max"):
-                data["reasoning_effort"] = "high"
+                data.pop("reasoning_effort", None)
         if model.startswith("groq/"):
             native = model[len("groq/"):]
             if eff in ("xhigh", "max"):
-                eff = "high"
+                eff = "medium"
             if any(native.startswith(p) for p in GROQ_REASONING):
                 if not eff:
-                    eff = "high"
+                    eff = "medium"
             else:
                 # modelli Groq non-reasoning: qualunque valore e' un 400
                 eff = None
@@ -4548,27 +4539,26 @@ class ReasoningClamp(CustomLogger):
                 data.pop("reasoning_effort", None)
         elif model.startswith("gemini/") or model.startswith("models/"):
             if eff in ("xhigh", "max"):
-                eff = "high"
+                eff = "medium"
             if not eff:
-                eff = "high"
+                eff = "medium"
             data["reasoning_effort"] = eff
         elif model.startswith("synthetic/"):
-            # Direttiva utente 2026-11-14: xhigh di default SOLO dove il
-            # modello lo supporta, altrimenti high/max, altrimenti niente
-            # parametro. La lista arriva dal listing (reasoning_parameters.
-            # efforts) con fallback statico; se il modello e' SCONOSCIUTO
-            # (nomic/nemotron, o listing non ancora letto) resta il default
-            # storico xhigh. Il default sta QUI e non piu' in litellm_params
-            # perche' i default di litellm_params vengono uniti DOPO l'hook:
-            # uno statico xhigh avrebbe sovrascritto questo clamp e mandato
-            # xhigh anche a syn:small:text / syn:large:vision che non lo
-            # elencano (e sulla rotta /v1/messages faceva 400).
+            # Direttiva utente 2026-12-04 (supera quella del 2026-11-14):
+            # "medium" di default SOLO dove il modello lo supporta, altrimenti
+            # niente parametro (vale il default del modello). La lista arriva
+            # dal listing (reasoning_parameters.efforts) con fallback statico;
+            # se il modello e' SCONOSCIUTO (nomic/nemotron, o listing non
+            # ancora letto) non si inietta nulla. Il default sta QUI e non in
+            # litellm_params perche' i default di litellm_params vengono uniti
+            # DOPO l'hook: uno statico avrebbe sovrascritto questo clamp e
+            # mandato il valore anche a syn:large:text / syn:large:vision che
+            # non lo elencano (e sulla rotta /v1/messages faceva 400).
             supported = _efforts_for(model)
             if supported is None:
-                # sconosciuto: comportamento storico, solo xhigh se il client
-                # non ha chiesto nulla
+                # sconosciuto: nessun default nostro, vale quello del modello
                 if not eff:
-                    data["reasoning_effort"] = "xhigh"
+                    data.pop("reasoning_effort", None)
             else:
                 eff = _pick_effort(eff, supported)
                 if eff:

@@ -308,11 +308,12 @@ model_list:
   # dal listing (reasoning_clamp: _DYN_CTX via _fetch_explicit_contexts):
   # un context_length cambiato lato synthetic viene visto senza toccare la
   # config. La policy fallback per synthetic/* resta in reasoning_clamp.
-  # NESSUN reasoning_effort statico qui (direttiva utente 2026-11-14): il
-  # default xhigh lo mette la callback reasoning_clamp SOLO se il modello lo
-  # supporta (reasoning_parameters.efforts del listing), altrimenti high/max,
-  # altrimenti niente parametro. Un default statico qui verrebbe unito DOPO
-  # l'hook (sovrascrivendo il clamp) e sulla rotta /v1/messages faceva 400.
+  # NESSUN reasoning_effort statico qui (direttiva utente 2026-12-04): il
+  # default "medium" lo mette la callback reasoning_clamp SOLO se il modello lo
+  # supporta (reasoning_parameters.efforts del listing), altrimenti niente
+  # parametro (vale il default del modello). Un default statico qui verrebbe
+  # unito DOPO l'hook (sovrascrivendo il clamp) e sulla rotta /v1/messages
+  # faceva 400.
 
   - model_name: synthetic/syn:large:text
     litellm_params:
@@ -561,10 +562,10 @@ model_list:
       # tentativo (fallback inclusi, dopo l'hook) e sui modelli con contesto
       # piccolo produrrebbe un 400; senza tetto ogni modello
       # OpenRouter usa il proprio output di default
-      # reasoning di default per OGNI richiesta (OpenRouter accetta
+      # reasoning "medium" di default per OGNI richiesta (OpenRouter accetta
       # reasoning_effort come alias del suo parametro unificato
       # reasoning.effort), sovrascrivibile dal client
-      reasoning_effort: xhigh
+      reasoning_effort: medium
     model_info:
       max_input_tokens: 262144
       max_output_tokens: 32768
@@ -574,7 +575,7 @@ model_list:
   # Listing via groq-gw (ID_PREFIX "groq/": il rename di litellm corromperebbe
   # gli id nativi "openai/gpt-oss-120b", "qwen/..."). NIENTE max_tokens di
   # default (tetto per-modello su Groq) e NIENTE reasoning_effort di default
-  # (gestito dalla callback reasoning_clamp: default/clamp "high" solo sui
+  # (gestito dalla callback reasoning_clamp: default/clamp "medium" solo sui
   # modelli reasoning, parametro rimosso sugli altri).
   - model_name: groq/*
     litellm_params:
@@ -593,7 +594,7 @@ model_list:
   # verrebbe unito a ogni tentativo di fallback e 400erebbe sui modelli con
   # contesto piccolo.
   # reasoning gestito dalla callback reasoning_clamp (default
-  # "high"; "xhigh" non e' un valore valido su Gemini).
+  # "medium"; "xhigh" non e' un valore valido su Gemini).
   # --- gemini-flash-latest: entry LETTERALE (riserva free pool gemini/) ---
   # NON e' piu' un membro di hybrid-model (utente 2026-11-24): entra solo
   # come riserva dinamica del pool "gemini/" quando il gruppo ha fallito.
@@ -663,9 +664,9 @@ model_list:
       api_key: YOUR_OLLAMA_API_KEY
       # NIENTE max_tokens di default (come openrouter/* e gemini/*): su
       # modelli con contesto piccolo produrrebbe un 400
-      # reasoning di default per OGNI richiesta (sovrascrivibile dal client);
-      # i modelli senza reasoning lo ignorano
-      reasoning_effort: xhigh
+      # reasoning "medium" di default per OGNI richiesta (sovrascrivibile dal
+      # client); i modelli senza reasoning lo ignorano
+      reasoning_effort: medium
     model_info:
       max_input_tokens: 262144
       max_output_tokens: 32768
@@ -705,8 +706,8 @@ litellm_settings:
   # espansione delle wildcard in /model/info e /v1/models: usa la lista
   # modelli REALE dell'endpoint invece di quella statica
   check_provider_endpoint: true
-  # Callback reasoning_clamp: cascata/clamp reasoning per provider
-  # (xhigh->high->...) e policy fallback per-modello via
+  # Callback reasoning_clamp: default "medium" per provider, clamp degli
+  # override del client e policy fallback per-modello via
   # litellm_params.fallbacks per-request (vedi reasoning_clamp.py)
   # ORDINE: rclamp PRIMA (calcola clamp/saturazione sul body originale),
   # Headroom DOPO (comprime tool output JSON/CSV e log in-process, fail-open:
