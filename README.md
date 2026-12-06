@@ -47,7 +47,7 @@ del contesto ora la fa **headroom** dentro litellm (vedi sotto).
 | `openrouter-gw` | `openrouter-gw/gw.py` | OpenRouter listing: path `/v1/*`→`/api/v1/*` + id prefix `openrouter/` |
 | `groq-gw`, `gemini-gw` | `provider-gw/gw.py` (generic) | listing with `ID_PREFIX`, `PATH_PRE`, last-good cache |
 | `cloudflare-gw` | `cloudflare-gw/gw.py` (dedicated) | Workers AI listing from the REST search endpoint, rewritten as OpenAI `/v1/models`: id prefix `cloudflare/`, property mapping (`context_length`, `pricing`, `reasoning_parameters`), free-plan / deprecated / `-lora` filters, last-good cache |
-| `reasoning_clamp.py` | litellm callback | `reasoning_effort` cascade/clamp per provider + fallback policy |
+| `reasoning_clamp.py` | litellm callback | `reasoning_effort` policy (no injected default, `x-litellm-reasoning-effort`/`x-reasoning-effort` header wins over the body, per-provider normalization) + fallback policy + semantic-cache opt-in (`Cache-Control`) |
 | `headroom_callback.py` | litellm callback | `HeadroomUserClamp` (headroom-ai): comprime **in-process** tool output e messaggi utente strutturati (JSON/CSV) con `compress_user_messages=True`, fail-open (un errore logga un warning e la richiesta prosegue invariata). Tre strati limitano la perdita dei tool output (2026-11-19): (1) gli ultimi `HR_PROTECT_LAST` messaggi (default 6) restano verbatim — il tool output che l'agente sta leggendo e' sempre integro; (2) i tool di lettura (`*file_read*`, `*grep*`, `*glob*`, …) sono esclusi dal path lossy perché AiderDesk manda nomi qualificati (`power---file_read`) che i default upstream non matchano; (3) i messaggi `user` che sembrano dump di log restano protetti (`ProtectRecentAndLogs`). **Quarto strato (2026-11-24): regime scelto per richiesta.** Riprodotto in container su un trascritto agentico di 12 turni (34 993 token di log nei tool output): il regime upstream lo riduceva a 3 742 token (-89 %) sostituendo 11 tool output su 12 con `[N lines omitted … hash=…]`, e i tre strati coprivano solo ~1,5 turni. Ora le richieste **agentiche** (`tools`/`functions` nel body, oppure storia con `role: tool`, `tool_calls`, `function_call`, o Responses `function_call_output`) usano `mode="agent"` di headroom (lossless con `verify_lossless`: nessun marcatore, nessuna rimozione — misurato: stesso trascritto 34 993 → 34 993, e in questo stack headroom comprimeva *solo* dump di log e array JSON, quindi il regime lossless costa ~0); le altre (chat, log analysis, RAG) tengono il regime lossy di prima con `compress_user_messages=True`. Override: header `x-headroom-mode: off / lossless / lossy`, poi `HR_MODE` (globale), poi `HR_AGENT_MODE` (default `lossless`). Ogni richiesta lascia una riga `[headroom] <mode> <model>: N -> M tok` (prima non c'era **nessuna** riga headroom, quindi non si distingueva "non comprime" da "fallisce in silenzio"). Prosa e codice restano intatti e **Kompress/ML non e' installato** (nessuna AI locale). litellm 1.109 rifiuta il path alla classe (serve un'istanza, come `rclamp`) e invoca l'hook solo se `async_pre_call_hook` e' definito nella classe concreta: per questo la sottoclasse lo ri-dichiara. Senza `transformers` il callback registra la **stima** come backend tokenizer HuggingFace (`_force_estimation_without_transformers`): headroom 0.41.0 importa `transformers` fuori dal `try` e per i modelli qwen/deepseek/llama l'eccezione annullava l'intera compressione ("Compression failed … No module named 'transformers'") |
 | `Dockerfile.litellm` | build di `litellm-headroom:local` | litellm upstream **+ headroom-ai** nel venv `/app/.venv`. litellm resta pinnato alla versione del base image (headroom-ai lo aggiornerebbe: senza constraint pip passa 1.109.0 → 1.109.1). Buildata da `manage-docker` (e a mano con `docker compose build litellm`) |
 | `llmtrim` (external) | `/opt/docker/compose/llmtrim` | **disattivato il 2026-11-14** — nessun hop proxy tra litellm e i provider |
@@ -499,20 +499,34 @@ own ids/cooldowns and `hybrid-model-pool` is untouched.
 
 Rule (2026-12-06, supersedes 2026-12-04 / 2026-11-14): **nothing is injected
 by default**. If the client sends no `reasoning_effort` and no header asks for
-one, the parameter is **not sent** and the **model's own default** applies
-(whatever the provider picked, `medium` or not).
+one, the parameter is **not sent** and the model's **own** default applies —
+whatever the provider picked (`medium`, `high`, or nothing at all). No default
+lives in `config.yaml`.
 
 Per-request override — the **header wins over the body**:
 
 ```bash
-curl ... -H "x-litellm-reasoning-effort: high"     # alias: x-reasoning-effort
+curl ... -H "x-litellm-reasoning-effort: high"
+curl ... -H "x-reasoning-effort: high"           # alias, same behaviour
 ```
 
-The special values `default|auto|model|omit|unset` force **omission**, i.e.
-they go back to the model default (useful to cancel a `medium` sent by the
-client). The headers are plain headers: they are not forwarded upstream
-(`forward_client_headers_to_llm_api` is off) and litellm keeps them in
-`proxy_server_request["headers"]` because they are not in the secret list.
+- Header names are matched **case-insensitively**; the value is trimmed and
+  lowercased before matching.
+- With **both** headers present, `x-litellm-reasoning-effort` wins.
+- An **empty** header value is not an override: the body value (if any) still
+  applies. To *cancel* a body `medium`, send one of the omit values below.
+- It works on every proxy route that runs the pre-call hooks
+  (`/chat/completions`, `/v1/messages`, `/v1/responses`, …); verified on
+  `/v1/messages` and `/v1/responses` too (`header=max -> clamp-max high`).
+- They are plain headers: not forwarded upstream
+  (`forward_client_headers_to_llm_api` is off), and litellm keeps them in
+  `proxy_server_request["headers"]` because they are not in the secret list.
+
+The special values `default|auto|model|omit|unset|provider-default` force
+**omission**: the parameter is removed and the model default applies (useful to
+cancel a `medium` sent by the client). `default` is a keyword here, not a
+provider value — even a provider that lists `default` (Groq `qwen/*`) never
+receives it; `none` is a real value and *is* sent when the model supports it.
 
 Normalization is automatic and **idempotent** (`_normalize_effort`): a value
 already in the model vocabulary is kept; `xhigh`/`max` become that model's
@@ -520,7 +534,29 @@ already in the model vocabulary is kept; `xhigh`/`max` become that model's
 not above the request (below the floor → the floor); an unknown token is
 **dropped** when the vocabulary is authoritative, passed unchanged when the
 provider declares none. So a client can always ask `xhigh`: OpenRouter passes
-it through, Gemini and Groq receive their `high`.
+it through, Gemini and Groq receive their `high`, `syn:large:text` keeps it.
+
+**Where it happens** — two passes, both needed:
+
+* `async_pre_call_hook` sees the **public** name the client asked for. For a
+  plain model it resolves the provider vocabulary and writes the normalized
+  value back into the body. For a routing group (`hybrid-model`,
+  `hybrid-small-model`) the member is not chosen yet, so the raw request is
+  parked in `metadata.rclamp_effort`.
+* `async_pre_call_deployment_hook` runs **per deployment attempt** — first
+  choice, retries and every fallback hop — with `kwargs["model"]` already the
+  concrete `litellm_params.model` and `api_base` available. It reads the body
+  value or `metadata.rclamp_effort`, resolves the provider from the deployment
+  (id shape `syn:` / `hf:` / `models/…`, otherwise authoritatively from
+  `api_base`: `synthetic.new`, `cloudflare-gw`, `groq-gw`, `gemini-gw`,
+  `openrouter-gw`, `ollama.com`) and normalizes against that member's
+  vocabulary. It is the last writer before the request leaves.
+
+The second pass sees an already-normalized value and returns `keep`, so the
+construction never drifts. `cloudflare/*` and `groq/*` are **strict** (hard
+400) and the rule applies on deployment hops too: when no vocabulary is
+published *and* the deployment points at one of them, the parameter is
+**removed** rather than passed.
 
 | Provider | Vocabulary | Notes |
 |---|---|---|
@@ -532,17 +568,32 @@ it through, Gemini and Groq receive their `high`.
 | `hybrid-model`, `hybrid-small-model` | resolved per member | the raw value travels in `metadata.rclamp_effort` and `async_pre_call_deployment_hook` normalizes it on the **concrete** `litellm_params.model` of every hop — retries and every fallback hop included |
 | everything else (local models, future prefixes) | not declared | value passed unchanged |
 
-Every decision that is not a plain pass-through is logged:
+Every decision is logged, except a plain body `keep`/`pass`/`omit`. The
+`pre_call_hook` line names the model the client asked for plus the source
+(`header=` / `body=`); the deployment-hop line names the **concrete** model of
+that attempt and no source (the value comes from the body or from
+`metadata.rclamp_effort`):
 
 ```
 [reasoning_clamp] gemini/models/gemini-3-flash-preview: reasoning_effort header=max -> clamp-max high
-[reasoning_clamp] openai/syn:large:text: reasoning_effort xhigh -> clamp-max max
+[reasoning_clamp] synthetic/syn:small:text: reasoning_effort header=xhigh -> clamp-max high
+[reasoning_clamp] synthetic/syn:large:text: reasoning_effort header=xhigh -> keep xhigh
+[reasoning_clamp] groq/openai/gpt-oss-120b: reasoning_effort header=max -> clamp-max high
+[reasoning_clamp] groq/allam-2-7b: reasoning_effort header=high -> drop
+[reasoning_clamp] openrouter/free: reasoning_effort header=xhigh -> pass xhigh
+[reasoning_clamp] hybrid-model: reasoning_effort header=medium -> normalizzato per-deployment
+[reasoning_clamp] openai/syn:small:text: reasoning_effort xhigh -> clamp-max high
 ```
 
+The last line is the deployment hop (here: a group/fallback repairing the value
+on the concrete member). A **header** value always logs, even when it is kept;
+a body value logs only when the action is not `keep`/`pass`/`omit`.
+
 Defaults **cannot** live in `litellm_params`: litellm merges those *after*
-the callback hook, so a static value would override the normalization (and
+`async_pre_call_hook`, so a static value would override the normalization (and
 the old static `medium` on `openrouter/*` / `ollama-cloud/*` made
-`/v1/messages` fail); they were removed from `config.yaml`.
+`/v1/messages` fail); they were removed from `config.yaml` and
+`config.example.yaml`.
 
 ### `/v1/messages` (Anthropic route)
 
@@ -895,8 +946,16 @@ Cache-Control: cache
 `store` works too. Tokens are matched **exactly** (comma-separated), so
 `no-store`/`no-cache` do **not** enable it. The header is translated by
 `reasoning_clamp._apply()` into litellm's per-request `cache` flags
-(`no-cache` skips the read, `no-store` the write): litellm on its own only
-understands `Cache-Control` for `s-maxage` → `ttl`.
+(`no-cache` skips the read, `no-store` the write). litellm 1.111 does parse
+`Cache-Control` itself, but it only maps `no-cache`/`no-store` into
+`data["cache"]` — there is **no** `s-maxage` → `ttl` path for request headers —
+so on its own the header could only ever turn caching *off*; the entry TTL is
+the configured `ttl: 86400`, not per request.
+
+That assignment is **authoritative**: it replaces whatever `cache` dict litellm
+had already built from the header or from key metadata, which means a key-level
+`cache: {"no-cache": true}` is not honoured on a request that carries the
+enabling header (the per-request decision is taken here, after both).
 
 Two policies for the same proxy, same key:
 
@@ -918,9 +977,40 @@ curl http://localhost:4000/v1/chat/completions \
   -d '{"model":"synthetic/syn:small:text","messages":[{"role":"user","content":"hi"}]}'
 ```
 
-With the OpenAI SDK, just add the header to the client's default headers. On a
-hit litellm returns `x-litellm-cache-key` and `x-litellm-semantic-similarity`
-(a miss reports `0.0`); look for them to confirm the cache is live.
+With the OpenAI SDK, just add the header to the client's default headers.
+
+What the response tells you — measured 2026-12-06 on
+`synthetic/syn:small:text`, same prompt every time:
+
+| Request | Result |
+|---|---|
+| no header | **no** semantic headers at all: not read, not written |
+| `Cache-Control: cache` (1st) | miss: `x-litellm-semantic-similarity: 0.0` |
+| `Cache-Control: cache` (2nd) | hit: `1.0` + `x-litellm-cache-key: <hash>`, 0.25 s |
+| `Cache-Control: cache` + `x-litellm-reasoning-effort: low` | miss (`0.0`): different key |
+| the same, repeated | hit (`1.0`) with its own key |
+| `Cache-Control: no-store` | no semantic headers: does not enable |
+
+So `x-litellm-semantic-similarity` accompanies **every** enabled request
+(`0.0` = miss), `x-litellm-cache-key` only a hit, and a request without the
+header has neither.
+
+**What the key contains (and why `reasoning_effort` is part of it).**
+`Cache.get_cache_key()` hashes every litellm API parameter
+(`ModelParamHelper.get_all_llm_api_params()`: `model`, `reasoning_effort`,
+`tools`, `response_format`, `max_tokens`, …); for the semantic cache only
+`messages`/`prompt`/`input` are dropped from the scope, so differently worded
+prompts can match by vector inside the same bucket. Two consequences:
+
+* `model` is the **group** the client asked for (`model_group` from the routing
+  metadata), not the concrete member that served the request;
+* `reasoning_effort` is the **normalized** value (see the section above), so
+  `xhigh` and `max` share a bucket when both collapse to the same provider
+  value, and an answer produced at one effort is **never** served for another
+  effort. `metadata.rclamp_effort` is not keyed, which is harmless: the
+  deployment hook has already written the concrete value back into
+  `reasoning_effort` before the key is computed (`wrapper_async` runs
+  `async_pre_call_deployment_hook` and only then `async_get_cache`).
 
 Details / constraints:
 

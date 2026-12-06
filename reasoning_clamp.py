@@ -4592,12 +4592,16 @@ class ReasoningClamp(CustomLogger):
         # scrive la semantic cache (gli agent coding non mandano nulla -> OFF).
         # Si ACCENDE solo con header esplicito "Cache-Control: cache" oppure
         # "Cache-Control: store" (token ESATTI, split sulla virgola: "no-store"
-        # NON accende). Unico punto di controllo REALE: litellm legge l'header
-        # standard "Cache-Control" SOLO per s-maxage -> ttl
-        # (litellm_pre_call_utils.py), quindi qui lo traduciamo nelle chiavi
-        # che litellm riconosce a livello per-request (caching_handler:
+        # NON accende). Unico punto di controllo REALE: litellm da solo legge
+        # l'header standard "Cache-Control" solo per no-cache/no-store
+        # (litellm_pre_call_utils._header_cache_controls; in 1.111 NON esiste
+        # un s-maxage -> ttl sulle RICHIESTE) e non lo usa mai per ACCENDERE
+        # la cache, quindi qui lo traduciamo nelle chiavi che litellm
+        # riconosce a livello per-request (caching_handler:
         # kwargs["cache"]["no-cache"] salta la LETTURA, ["no-store"] salta la
-        # SCRITTURA). Resta un semplice header, senza key dedicate ne' DB.
+        # SCRITTURA). L'assegnazione e' AUTORITATIVA: sostituisce il dict gia'
+        # costruito dall'header o dai metadata di key. Resta un semplice
+        # header, senza key dedicate ne' DB.
         #   agent coding -> nessun header              -> OFF (default)
         #   altri client -> "Cache-Control: cache"     -> ON
         # (richiesta utente 2026-11-06). Gli header del client sono in
@@ -4760,8 +4764,10 @@ class ReasoningClamp(CustomLogger):
         # nulla (e nessun header lo chiede) il parametro non parte e vale il
         # default del MODELLO. L'header x-litellm-reasoning-effort (alias
         # x-reasoning-effort) VINCE sul body; i valori speciali
-        # default|auto|model|omit|unset forzano l'OMISSIONE (annullano anche
-        # un "medium" mandato dal client). _normalize_effort traduce
+        # default|auto|model|omit|unset|provider-default forzano l'OMISSIONE
+        # (annullano anche un "medium" mandato dal client; "default" e' una
+        # keyword, non un valore: non parte nemmeno verso chi lo elenca).
+        # _normalize_effort traduce
         # xhigh/max nel MASSIMO valido del modello, in modo idempotente.
         # Il default di un eventuale litellm_params si fonderebbe DOPO questo
         # hook: per questo il parametro si toglie SEMPRE e lo si rimette solo

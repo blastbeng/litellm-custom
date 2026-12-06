@@ -755,7 +755,9 @@ litellm_settings:
   # Semantic caching (richieste utente 2026-11-06): DEFAULT SPENTA su TUTTI i
   # modelli; si ACCENDE per-request solo con l'header esplicito
   # "Cache-Control: cache" (oppure "store"), tradotto nella callback
-  # reasoning_clamp: litellm da solo usa quell'header solo per s-maxage->ttl.
+  # reasoning_clamp: litellm da solo legge quell'header solo per no-cache/
+  # no-store (in 1.111 NON c'e' s-maxage->ttl sulle richieste) e non accende
+  # mai la cache: l'assegnazione della callback sostituisce quel dict.
   # Due politiche: agent coding = nessun header -> semantic OFF (default);
   # altri progetti con richieste ripetitive = header -> semantic ON.
   # Backend: il redis esterno di /opt/docker/compose/redis (modulo search di
@@ -764,11 +766,13 @@ litellm_settings:
   # index on db != 0") e l'indice e' comunque globale al db 0. L'isolamento
   # dai dati altrui lo da' il PREFISSO delle chiavi (redisvl usa il nome
   # dell'indice, "litellm_semantic_cache:", come prefisso) + il ttl.
-  # Embedding: SOLO embedding-model (Qwen3-Embedding-0.6b locale via
-  # llama-gate), NESSUN fallback (richiesta utente 2026-11-06). L'embedding
-  # INTERNO della cache non passa da reasoning_clamp e un fallback su un
-  # modello con spazio vettoriale diverso (nomic=768 vs embedding-model=1024)
-  # darebbe similarita' incoerenti / falsi hit. ttl OBBLIGATORIO: quel redis
+  # Embedding: embedding-model (Qwen3-Embedding-0.6b locale via llama-gate)
+  # con UN fallback, embedding-model-cheap sull'Orange Pi (stesso modello,
+  # stesso spazio 1024-dim; richiesta utente 2026-11-25), in
+  # router_settings.fallbacks (non nella callback). L'embedding INTERNO della
+  # cache non passa da reasoning_clamp e un modello con spazio vettoriale
+  # diverso (nomic=768) darebbe similarita' incoerenti / falsi hit.
+  # ttl OBBLIGATORIO: quel redis
   # gira con --maxmemory-policy volatile-lru, che evince SOLO chiavi con TTL.
   # supported_call_types: solo /chat/completions (niente embeddings/media).
   cache: true
