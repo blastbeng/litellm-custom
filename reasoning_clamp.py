@@ -1594,30 +1594,42 @@ _API_BASE_PROVIDER = (
 )
 
 
-def _efforts_for_concrete(model, api_base=None):
-    """Vocabolario per il modello CONCRETO di un tentativo (deployment hook).
+def _provider_for_concrete(model, api_base=None):
+    """Prefisso PUBBLICO del provider a cui punta il deployment ``model``.
 
     Nel pre_call_hook si vede solo il nome PUBBLICO (spesso un gruppo
-    wildcard/hybrid), qui invece il router ha gia' scelto il deployment e
+    wildcard/hybrid); qui invece il router ha gia' scelto il deployment e
     ``kwargs["model"]`` e' litellm_params.model (es. "openai/syn:large:text",
     "openai/openai/gpt-oss-120b" per groq, "openai/models/gemini-..."
     per gemini, "openai/free" per openrouter/free). Il provider si ricava,
     in ordine: dalla FORMA dell'id nativo (syn:/hf: -> synthetic, models/ ->
-    gemini), poi dall'api_base dell'hop (_API_BASE_PROVIDER). None =
-    provider senza lista -> passthrough (nessun rischio: il valore passa
-    inalterato, come per openrouter/* e ollama-cloud/*).
+    gemini), poi dall'api_base dell'hop (_API_BASE_PROVIDER). None = non
+    riconosciuto (modelli locali, provider futuri): vocabolario sconosciuto.
     """
     native = _deployment_native(model)
     if native.startswith(("syn:", "hf:")):
-        return _efforts_for("synthetic/" + native)
+        return "synthetic/"
     if native.startswith("models/"):
-        found = _efforts_for(native)
-        if found is not None:
-            return found
+        return "gemini/"
     base = str(api_base or "").lower()
     for mark, pre in _API_BASE_PROVIDER:
         if mark in base:
-            return _efforts_for(pre + native)
+            return pre
+    return None
+
+
+def _efforts_for_concrete(model, api_base=None):
+    """Vocabolario per il modello CONCRETO di un tentativo (deployment hook).
+
+    None = provider senza lista -> passthrough (nessun rischio: il valore
+    passa inalterato, come per openrouter/* e ollama-cloud/*). I provider
+    STRICT (cloudflare, groq non-reasoning) NON passano di qui: chi chiama
+    tratta il None come "mai inviare" (vedi async_pre_call_deployment_hook).
+    """
+    native = _deployment_native(model)
+    pre = _provider_for_concrete(model, api_base)
+    if pre:
+        return _efforts_for(pre + native)
     return _efforts_for(native)
 
 
@@ -4848,7 +4860,16 @@ class ReasoningClamp(CustomLogger):
         if not req:
             return None
         concrete = str(kwargs.get("model") or "")
-        supported = _efforts_for_concrete(concrete, kwargs.get("api_base"))
+        api_base = kwargs.get("api_base")
+        supported = _efforts_for_concrete(concrete, api_base)
+        if supported is None and _provider_for_concrete(concrete, api_base) in (
+                "cloudflare/", "groq/"):
+            # provider STRICT: senza vocabolario pubblicato il parametro NON
+            # si manda (Workers AI valida per-modello con 400 secco; i
+            # modelli Groq non-reasoning rispondono 400 a qualsiasi valore).
+            # Stessa regola del pre_call_hook: serve anche qui perche' un hop
+            # di fallback di un gruppo arriva senza passare da quel ramo.
+            supported = ()
         val, action = _normalize_effort(req, supported)
         if val:
             kwargs["reasoning_effort"] = val
