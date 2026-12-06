@@ -275,7 +275,8 @@ the wildcard is gone and only the orchestrator is exposed (user request).
   `small-model` (llama-swap on the same PC, behind `llama-gate`, one request at
   a time) comes **first**: it answers when the cloud is out of quota or 429s,
   and 503s in ~2s when the PC is off, so the free cloud step is reached
-  immediately. Its real context is 98304 (since 2026-12-06; 196608 before), so
+  immediately. Its real context is 81920 (since 2026-12-06; 98304 earlier the
+  same day, 196608 before), so
   a larger prompt can 400 here —
   one wasted hop, the chain continues. The **free cloud** model is the safety
   net. `small-model` is a plain config deployment; `openrouter/free` is a
@@ -450,10 +451,10 @@ chain steps.
 
 | Member | Upstream | Context (input) | Vision | Role |
 |---|---|---|---|---|
-| `hybrid-small/syn:small:text` | `openai/syn:small:text` | 98304 | **no** | text requests |
-| `hybrid-small/syn:small:vision` | `openai/syn:small:vision` | 98304 | yes | image requests |
+| `hybrid-small/syn:small:text` | `openai/syn:small:text` | 81920 | **no** | text requests |
+| `hybrid-small/syn:small:vision` | `openai/syn:small:vision` | 81920 | yes | image requests |
 
-(The member limits were lowered to 98304 on 2026-12-06; the twins upstream
+(The member limits were lowered to 81920 on 2026-12-06; the twins upstream
 would take more, but the group promises only what its full path — chain hop
 `small-model` included — really serves.)
 
@@ -481,9 +482,9 @@ own ids/cooldowns and `hybrid-model-pool` is untouched.
   primary, and a `small-model` failure is never re-tried as its own fallback.
   There is **no weighted split** here (`HYBRID_SPLIT_WEIGHTS` is hybrid-model
   only): strict priority, failover only.
-* Context pinned to **98304** (`PINNED_CONTEXT` / `CONTEXT_BY_PREFIX`, user
+* Context pinned to **81920** (`PINNED_CONTEXT` / `CONTEXT_BY_PREFIX`, user
   request 2026-12-06): the smallest link of the group's path is the chain hop
-  `small-model` (98304), so both member limits were lowered to match; the
+  `small-model` (81920), so both member limits were lowered to match; the
   `/v1/models` registration publishes the same input and the honest member
   output ceiling (65536).
 * `reasoning_effort`: no default is injected; a client/header value is
@@ -621,7 +622,7 @@ all is still refused). With
 `enable_pre_call_checks: false` litellm performs **no** context check at all,
 so a big-prompt request kills the **whole fallback chain**
 (`synthetic/*` has no fallback since 2026-10-28; 196608 for `local-model`
-since 2026-11-23 and 98304 for `small-model` since 2026-12-06, 131072 floor for the synthetic wildcard — real
+since 2026-11-23 and 81920 for `small-model` since 2026-12-06, 131072 floor for the synthetic wildcard — real
 per-model contexts via `_window_for`).
 
 `reasoning_clamp.py` therefore clamps `max_tokens` (and
@@ -677,9 +678,10 @@ the clamp is useless — there is no room left for the answer — and the
 
 Contexts live in `CONTEXT_BY_PREFIX` in `reasoning_clamp.py` and **must stay
 aligned with `model_info.max_input_tokens` in `config.yaml` and with the
-`--ctx-size` actually passed to the engine** — `small-model` is **98304**
+`--ctx-size` actually passed to the engine** — `small-model` is **81920**
 since 2026-12-06 (Q5_K_M quant, mmproj-f16, DFlash draft, q8_0 KV; it ran
-196608 from 2026-11-23 to 2026-12-05, and the 262144 it declared earlier
+98304 earlier the same day and 196608 from 2026-11-23 to 2026-12-05, and the
+262144 it declared earlier
 never loaded: CUDA OOM in the load-time warm-up, 245760 left only
 1148 MiB) while `local-model` stays at **196608** — Strata `--context
 196608` on the RX 7800 XT, lowered from 262144 on 2026-11-23.
@@ -843,7 +845,7 @@ choice is not controllable.
 |---|---|---|
 | **B** | Compact the **history** (everything before the last `user` message) with the **request's own model** (2026-10-28), 45 s, no retries, no fallbacks. Legacy wildcard-name requests only: the dynamic pool in cost-tier order, `COMPACTOR_MODELS` first inside a tier. | Faithful summary |
 | **C** | `litellm.compression.compress()` — BM25 scoring, low-relevance messages replaced by stubs, system/last-user/last-assistant protected. **Zero LLM calls**, target = 55 % of the context. **Skipped on agentic requests** (body with `tools`/`functions`, or history with `role: tool`, `tool_calls`, `function_call`, or Responses `function_call_output`): on a tool-calling loop the stub is worse than the 413 because the model believes the output is retrievable. Applied only when it actually **settles** the request (`_settled`, measured with the proxy's own estimator — litellm reports on a different scale: 174 197 claimed vs ~261 k estimated); otherwise it is discarded and the cascade continues on the pristine transcript (2026-11-24: on `hybrid-model` C saved only 16 %, T2 then summarised already-stubbed text and E re-summarised the result — pure churn). | **Yes** — the `litellm_content_retrieve` tool is *not* injected and the originals are *not* kept: nothing in this stack serves that tool, so a stub is gone for good. That is why C comes after B, and why the stub's "Use litellm_content_retrieve" sentence is rewritten into an explicit "removed for good" note (`_honest_stubs`) so no client chases a tool that does not exist. |
-| **T** | **Split + compress the oversized last `user` message** — the mass often sits in the agent's compiled prompt, which B/C/E keep verbatim. Anchors are preserved verbatim (head 3000 chars / tail 6000 chars, the client's current request lives at the tail) and the middle is chunked (max 8; 90k tokens for cloud workers, up to `COMPACTOR_INPUT_TOKENS` — **163 840** for the local compactors, measured in *estimated tokens* not chars) and summarised by the **request's own model**. A structured note marks the compression. | Yes (middle only) |
+| **T** | **Split + compress the oversized last `user` message** — the mass often sits in the agent's compiled prompt, which B/C/E keep verbatim. Anchors are preserved verbatim (head 3000 chars / tail 6000 chars, the client's current request lives at the tail) and the middle is chunked (max 8; 90k tokens for cloud workers, up to `COMPACTOR_INPUT_TOKENS` — **163 840** for `local-model`, **65 536** for `small-model`, measured in *estimated tokens* not chars) and summarised by the **request's own model**. A structured note marks the compression. | Yes (middle only) |
 | **T2** | **Compress the messages after the last `user` message in place** (tool results, assistant turns) — B/C/E keep the whole tail verbatim and T only touches the last `user` message, so when the mass sits in oversized tool results none of them can help (incident 2026-10-06: 126 640-token tail of which only 842 tokens in the last `user` message). Biggest message first, one at a time, re-estimating after each until the estimate is ≤ **95 % of the context**; only the text `content` is replaced with a summary note — roles, `tool_call_id` and `tool_calls` stay intact so no orphaned tool result 400s. | Yes |
 | **E** | Map/reduce over the whole history: ≤ 90k-token chunks (max 8, same local cap as T), each summarised by the **request's own model** (`MAP_TIMEOUT_S = 420 s` each — a 163k-token chunk on the 3060 is ~230 s of prefill + synthesis, measured), partials re-placed before the current request. | Yes |
 | **T3** | **Deterministic truncation, no model involved**: keeps head (35 %) and tail of the oversized messages after the last `user` message (and the middle of the last `user` message) and drops the centre, re-estimating after each cut until the estimate is ≤ **95 % of the context**. Last chance before the 413 — it is the only level that *always* gains when T/T2 cannot (short last `user`, compactor down/OOM/quarantined). Incident 2026-11-20 17:23: tail 260 578 tokens, last `user` 536, `small-model` dead → T skipped, T2 `no-gain`, deterministic 413. | Yes (middle of tool results dropped) |
@@ -1170,8 +1172,9 @@ without restarting anything. `trust/` contains **only** the public bundle —
 ### Note on llama-server (local model)
 
 The context reported by `llama-server` is **`--ctx-size / -np`**: `-np 1`, so
-`small-model` exposes the whole **98304** (since 2026-12-06: Q5_K_M quant,
-mmproj-f16, DFlash draft, q8_0 KV; 196608 from 2026-11-23 to 2026-12-05,
+`small-model` exposes the whole **81920** (since 2026-12-06: Q5_K_M quant,
+mmproj-f16, DFlash draft, q8_0 KV; 98304 earlier the same day, 196608 from
+2026-11-23 to 2026-12-05,
 229376 before, and the 262144 it declared earlier never loaded — CUDA OOM in
 the load-time warm-up — and every compaction call failed, which is what
 turned a big prompt into a 413). `local-model` is Strata, `--context 196608` since 2026-11-23 (was
@@ -1180,6 +1183,9 @@ own 400 (see **Context clamp** above), consistent with `model_info` in config.
 A context flip must be kept in sync in **four** places: llama-swap's `cmd`
 (`--ctx-size`) and its `capabilities.context`, `config.yaml` (`model_info`),
 `config.example.yaml`, and `CONTEXT_BY_PREFIX` in `reasoning_clamp.py`.
+`small-model` is also pinned in `PINNED_CONTEXT` to **81920**, so a stale
+llama-gate listing (which still reports 98304 until the engine is restarted)
+cannot raise `_window_for` above the declared ceiling during the transition.
 
 **Note on 5-minute client timeouts (AiderDesk and similar AI-SDK clients).**
 `Headers Timeout Error` after exactly 5 minutes is **not litellm**: litellm's
