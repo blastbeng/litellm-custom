@@ -240,12 +240,14 @@ models: PC off → 503 in ~2s, huge model loading → up to 30 min.
 **`small-model` is not the universal fallback any more** (user request
 2026-10-25, still true for every chain not listed below). It remains a
 standalone model that can be called directly with **no** fallback. Since
-2026-11-24 it is the **local step** of three chains only:
-`synthetic/syn:small:text`, `synthetic/syn:small:vision` (chains identical) and
-the vision branch of `hybrid-model` (`HYBRID_CHAIN_VISION`). Since 2026-12-03
-it is also the **first hop** of `hybrid-small-model` on both branches
-(`HYBRID_SMALL_CHAIN`, text and vision). When a chain is exhausted, the
-upstream error reaches the client unchanged.
+2026-11-24 it is the **local step** of two chains only:
+`synthetic/syn:small:text` and `synthetic/syn:small:vision` (identical
+chains). Since 2026-12-03 it is also the **first hop** of `hybrid-small-model`
+on both branches (`HYBRID_SMALL_CHAIN`, text and vision). On 2026-12-06 (user
+request) it left `hybrid-model` entirely: no longer a pool member and no
+longer a step of the vision chain (`HYBRID_CHAIN_VISION` is now
+`syn:small:vision` only). When a chain is exhausted, the upstream error
+reaches the client unchanged.
 
 Local Ollama was **removed from the whole stack**: its model from the
 `syn:small:*` chains on 2026-11-24 (user request: "we use just small-model from
@@ -270,7 +272,8 @@ the wildcard is gone and only the orchestrator is exposed (user request).
   `small-model` (llama-swap on the same PC, behind `llama-gate`, one request at
   a time) comes **first**: it answers when the cloud is out of quota or 429s,
   and 503s in ~2s when the PC is off, so the free cloud step is reached
-  immediately. Its real context is 196608, so a larger prompt can 400 here —
+  immediately. Its real context is 98304 (since 2026-12-06; 196608 before), so
+  a larger prompt can 400 here —
   one wasted hop, the chain continues. The **free cloud** model is the safety
   net. `small-model` is a plain config deployment; `openrouter/free` is a
   **concrete name resolved by the `openrouter/*` wildcard** in the model_list
@@ -328,18 +331,18 @@ callback sets an explicit `fallbacks` list (often empty) on every request.
 
 ## Hybrid model (`hybrid-model`)
 
-One endpoint that spreads the load over five deployments, **quality-first**:
+One endpoint that spreads the load over four deployments, **quality-first**
+(`small-model` left the pool on 2026-12-06, user request):
 
 | Member | Context (input) | Vision | Priority |
 |---|---|---|---|
 | `synthetic/syn:large:text` | 524288 | yes | tier 1 — primary |
 | `local-model` | 196608 | yes | tier 1 — secondary (only while the PC is online/healthy) |
 | `synthetic/syn:small:text` | 196608 | **no** | tier 2 — text requests only (no healthy tier 1) |
-| `synthetic/syn:small:vision` | 262144 | yes | tier 2 — image requests, first |
-| `small-model` | 196608 | yes | tier 2 — image requests, second |
+| `synthetic/syn:small:vision` | 262144 | yes | tier 2 — image requests |
 
 Tier 2 is **capability-dependent** (user request 2026-11-24). Text requests:
-`syn:small:text`. Image requests: `syn:small:vision` then `small-model`. Tier 1
+`syn:small:text`. Image requests: `syn:small:vision`. Tier 1
 is not skipped for images — both its members declare `supports_vision: true`,
 so quality still goes first and the vision branch takes over when tier 1 is
 down or out of quota. `gemini/models/gemini-flash-latest` is **no longer a
@@ -426,8 +429,8 @@ models that do not declare vision on an image request), so the reserve ladder
 is five different providers instead of five ids of the same one, and passes
 them as **per-request `fallbacks`**: they only fire once the whole group is
 exhausted. The chain in front of them is
-`local-model → syn:small:text` (text) or `syn:small:vision → small-model`
-(vision).
+`local-model → syn:small:text` (text) or `syn:small:vision` (vision) —
+`small-model` left this group on 2026-12-06.
 
 **Cooldowns**: every member carries `allowed_fails_policy` (503/429/timeout/
 5xx → 1 allowed fail) and `cooldown_time: 45`, so one infrastructure failure
@@ -444,8 +447,12 @@ chain steps.
 
 | Member | Upstream | Context (input) | Vision | Role |
 |---|---|---|---|---|
-| `hybrid-small/syn:small:text` | `openai/syn:small:text` | 196608 | **no** | text requests |
-| `hybrid-small/syn:small:vision` | `openai/syn:small:vision` | 262144 | yes | image requests |
+| `hybrid-small/syn:small:text` | `openai/syn:small:text` | 98304 | **no** | text requests |
+| `hybrid-small/syn:small:vision` | `openai/syn:small:vision` | 98304 | yes | image requests |
+
+(The member limits were lowered to 98304 on 2026-12-06; the twins upstream
+would take more, but the group promises only what its full path — chain hop
+`small-model` included — really serves.)
 
 Flow: `hybrid-small/syn:small:text` (text) / `hybrid-small/syn:small:vision`
 (image) → **`small-model`** → free reserves (`openrouter/free`,
@@ -471,9 +478,11 @@ own ids/cooldowns and `hybrid-model-pool` is untouched.
   primary, and a `small-model` failure is never re-tried as its own fallback.
   There is **no weighted split** here (`HYBRID_SPLIT_WEIGHTS` is hybrid-model
   only): strict priority, failover only.
-* Context pinned to **196608** (`PINNED_CONTEXT` / `CONTEXT_BY_PREFIX`, min real
-  member window); `/v1/models` registration keeps the same input and the honest
-  member output ceiling (65536).
+* Context pinned to **98304** (`PINNED_CONTEXT` / `CONTEXT_BY_PREFIX`, user
+  request 2026-12-06): the smallest link of the group's path is the chain hop
+  `small-model` (98304), so both member limits were lowered to match; the
+  `/v1/models` registration publishes the same input and the honest member
+  output ceiling (65536).
 * `reasoning_effort`: same clamp as hybrid-model (`xhigh`/`max` removed so the
   member default applies) — the group mixes vocabularies, so no single value
   is safe for every member.
@@ -527,8 +536,8 @@ About tab → Model settings in its web page; a prompt that leaves no room at
 all is still refused). With
 `enable_pre_call_checks: false` litellm performs **no** context check at all,
 so a big-prompt request kills the **whole fallback chain**
-(`synthetic/*` has no fallback since 2026-10-28; 196608 for `local-model` and
-`small-model` since 2026-11-23, 131072 floor for the synthetic wildcard — real
+(`synthetic/*` has no fallback since 2026-10-28; 196608 for `local-model`
+since 2026-11-23 and 98304 for `small-model` since 2026-12-06, 131072 floor for the synthetic wildcard — real
 per-model contexts via `_window_for`).
 
 `reasoning_clamp.py` therefore clamps `max_tokens` (and
@@ -584,10 +593,12 @@ the clamp is useless — there is no room left for the answer — and the
 
 Contexts live in `CONTEXT_BY_PREFIX` in `reasoning_clamp.py` and **must stay
 aligned with `model_info.max_input_tokens` in `config.yaml` and with the
-`--ctx-size` actually passed to the engine** (2026-11-23: **196608** for both
-`local-model` — Strata `--context 196608` on the RX 7800 XT, lowered from
-262144 — and `small-model` — 262144 dies in the RTX 3060 load-time CUDA
-warm-up, 245760 leaves only 1148 MiB free).
+`--ctx-size` actually passed to the engine** — `small-model` is **98304**
+since 2026-12-06 (Q5_K_M quant, mmproj-f16, DFlash draft, q8_0 KV; it ran
+196608 from 2026-11-23 to 2026-12-05, and the 262144 it declared earlier
+never loaded: CUDA OOM in the load-time warm-up, 245760 left only
+1148 MiB) while `local-model` stays at **196608** — Strata `--context
+196608` on the RX 7800 XT, lowered from 262144 on 2026-11-23.
 The old 163840 was a stale local cap: the clamp was budgeting 98k tokens less
 than the engine really had. **synthetic is
 13 explicit entries** (12 chat + the nomic embedding) with the real per-model contexts exposed on `/v1/models`
@@ -1036,10 +1047,11 @@ without restarting anything. `trust/` contains **only** the public bundle —
 ### Note on llama-server (local model)
 
 The context reported by `llama-server` is **`--ctx-size / -np`**: `-np 1`, so
-`small-model` exposes the whole **196608** (2026-11-23; 229376 before, and the
-262144 it declared earlier never loaded — CUDA OOM in the load-time warm-up —
-and every compaction call failed, which is what turned a big prompt into a
-413). `local-model` is Strata, `--context 196608` since 2026-11-23 (was
+`small-model` exposes the whole **98304** (since 2026-12-06: Q5_K_M quant,
+mmproj-f16, DFlash draft, q8_0 KV; 196608 from 2026-11-23 to 2026-12-05,
+229376 before, and the 262144 it declared earlier never loaded — CUDA OOM in
+the load-time warm-up — and every compaction call failed, which is what
+turned a big prompt into a 413). `local-model` is Strata, `--context 196608` since 2026-11-23 (was
 229376, and 262144 before that). The upstream rejects oversized requests with its
 own 400 (see **Context clamp** above), consistent with `model_info` in config.
 A context flip must be kept in sync in **four** places: llama-swap's `cmd`

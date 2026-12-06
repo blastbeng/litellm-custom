@@ -110,13 +110,14 @@ model_list:
       allowed_fails_policy: *hybrid_cooldown
       cooldown_time: 45
       id: local-small-backend
-      # 196608 = --ctx-size scelto dal 2026-11-23 per ENTRAMBI i locali
-      # (sulla RTX 3060 12GB 262144 non carica: CUDA OOM nel warm-up di load).
-      # Deve restare ALLINEATO a llama-swap: se small-model muore la cascata
-      # di reasoning_clamp resta senza operaio e va in 413.
-      max_input_tokens: 196608
-      max_output_tokens: 131072
-      max_tokens: 131072
+      # 98304 = --ctx-size dello slot small-model dal 2026-12-06 (fino al
+      # 2026-12-05 era 196608 su ENTRAMBI i locali). Deve restare ALLINEATO a
+      # llama-swap: se small-model muore la cascata di reasoning_clamp resta
+      # senza operaio e va in 413. Output a 65536: input+output devono stare
+      # nella finestra da 98304.
+      max_input_tokens: 98304
+      max_output_tokens: 65536
+      max_tokens: 65536
 
   # --- Modello embedding locale (PC 192.168.1.29, llama-swap) ---
   # Invocabile direttamente; e' il FALLBACK di
@@ -396,6 +397,8 @@ model_list:
   # non partiva) e costruisce le righe di un gruppo rinominando i deployment
   # membri col nome del gruppo: ogni gruppo possiede i propri. Questi due
   # puntano allo STESSO upstream dei gemelli synthetic/syn:small:text|vision.
+  # Ribassato a 98304 il 2026-12-06 (contesto del gruppo piccolo = il hop
+  # small-model), come nel config.yaml principale.
   - model_name: hybrid-small/syn:small:text
     litellm_params:
       model: openai/syn:small:text
@@ -406,10 +409,12 @@ model_list:
       supports_vision: false
       allowed_fails_policy: *hybrid_cooldown
       cooldown_time: 45
-      max_input_tokens: 196608
+      max_input_tokens: 98304
       max_output_tokens: 65536
       max_tokens: 65536
 
+  # Ribassato a 98304 il 2026-12-06 come il membro testo (contesto del gruppo
+  # piccolo = il hop small-model).
   - model_name: hybrid-small/syn:small:vision
     litellm_params:
       model: openai/syn:small:vision
@@ -420,7 +425,7 @@ model_list:
       supports_vision: true
       allowed_fails_policy: *hybrid_cooldown
       cooldown_time: 45
-      max_input_tokens: 262144
+      max_input_tokens: 98304
       max_output_tokens: 65536
       max_tokens: 65536
 
@@ -810,7 +815,9 @@ litellm_settings:
   #   (embeddings: quando synthetic non e' disponibile la richiesta cade sul
   #   modello embedding di llama-swap; vedi reasoning_clamp)
   # - local-model -> NESSUN fallback (richiesta utente 2026-10-25)
-  # - small-model -> NESSUN fallback (modello autonomo, mai fallback)
+  # - small-model -> NESSUN fallback (modello autonomo: la sua richiesta
+  #   diretta non rimbalza; al massimo lui e' gradino delle catene syn:small:*
+  #   e primo hop di hybrid-small)
   # - embedding-model -> embedding-model-cheap (richiesta utente 2026-11-25:
   #   stesso modello Qwen3-Embedding-0.6B sul 142, cosi' la cache semantica
   #   continua a embeddare col PC spento. E' l'UNICA catena embedding: un
@@ -861,7 +868,7 @@ router_settings:
     - embedding-model: ["embedding-model-cheap"]
   routing_groups:
     # --- hybrid-model: qualita' prima, split per carico ------------------
-    # 5 deployment CONCRETI. Un routing_group NON accetta wildcard: il
+    # 4 deployment CONCRETI. Un routing_group NON accetta wildcard: il
     # pattern verrebbe scelto alla lettera e all'upstream arriverebbe
     # model="*" -> 400 (misurato); e un nome espanso dalla wildcard non e'
     # un deployment -> membro ignorato con un warning.
@@ -869,8 +876,9 @@ router_settings:
     # impone async_filter_deployments (reasoning_clamp) con due tier:
     #   tier 1 = syn:large:text, local-model            (qualita' prima)
     #   tier 2 = syn:small:text                (richiesta di TESTO)
-    #            syn:small:vision, small-model (richiesta con IMMAGINE)
+    #            syn:small:vision           (richiesta con IMMAGINE)
     # Il tier 2 cambia con la capacita' della richiesta (utente 2026-11-24).
+    # small-model NON e' piu' un membro: rimosso dal pool il 2026-12-06.
     # Finche' almeno un tier 1 e' sano il filtro restituisce solo quelli.
     # A carico ZERO decide least-busy sui conteggi IN-FLIGHT e vince il PRIMO
     # (syn:large:text): la stessa conversazione resta sullo stesso modello e
@@ -890,15 +898,15 @@ router_settings:
     # piu' un membro: rientra dal pool "gemini/".
     # Catena di ripiego del gruppo (solo se il membro scelto ha fallito):
     #   testo -> local-model -> syn:small:text -> riserve free
-    #   vision -> syn:small:vision -> small-model -> riserve free
-    # (HYBRID_CHAIN_TEXT / HYBRID_CHAIN_VISION in reasoning_clamp).
+    #   vision -> syn:small:vision -> riserve free
+    # (HYBRID_CHAIN_TEXT / HYBRID_CHAIN_VISION in reasoning_clamp;
+    # small-model esce dal gruppo il 2026-12-06: non e' ne' membro ne' gradino)
       - group_name: hybrid-model-pool
         models:
           - synthetic/syn:large:text
           - local-model
           - synthetic/syn:small:text
           - synthetic/syn:small:vision
-          - small-model
         routing_strategy: least-busy
     # --- hybrid-small-model: solo i piccoli ------------------------------
     # Variante "small" del gruppo sopra (richiesta utente 2026-12-03): gruppo
@@ -915,6 +923,8 @@ router_settings:
     # (HYBRID_SMALL_TEXT/VISION/CHAIN in reasoning_clamp). small-model NON e'
     # un membro: cosi' least-busy non serve richieste concorrenti con il locale
     # al posto del primario e un suo fallimento non si ri-tenta da solo.
+    # Contesto del gruppo PINNATO a 98304 (decisione utente 2026-12-06): il
+    # link piu' piccolo del percorso e' il primo hop small-model.
       - group_name: hybrid-small-model-pool
         models:
           - hybrid-small/syn:small:text

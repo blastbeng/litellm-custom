@@ -37,10 +37,12 @@ self.fallbacks)):
   dell'upstream arriva al client.
   SUPERATA IN PARTE il 2026-11-24 (richiesta utente: "we use just small-model
   from llama-swap"): small-model torna a essere il gradino LOCALE di
-  syn:small:text/vision (SYN_SMALL_*_FALLBACKS) e del ramo vision della
-  catena di hybrid-model (HYBRID_CHAIN_VISION), al posto del vecchio gemello
-  servito dall'Ollama locale, rimosso da tutto lo stack. Le richieste DIRETTE
-  a small-model restano senza fallback (fallbacks=[]).
+  syn:small:text/vision (SYN_SMALL_*_FALLBACKS) e il primo hop di
+  hybrid-small (HYBRID_SMALL_CHAIN), al posto del vecchio gemello servito
+  dall'Ollama locale, rimosso da tutto lo stack. Il 2026-12-06 (richiesta
+  utente) esce invece definitivamente da hybrid-model: non e' ne' membro
+  ne' gradino della catena. Le richieste DIRETTE a small-model restano senza
+  fallback (fallbacks=[]).
 
   REGOLA (richiesta utente 2026-10-28): le chiamate INTERNE della cascata
   (B/T/T2/E, riconosciute dal metadata interno) girano con fallbacks=[] -
@@ -368,7 +370,8 @@ def _upstream_notice(text):
 # il gemello LOCALE su llama-swap (small-model), poi il cloud GRATIS.
 #   1) small-model (llama-swap sul PC 192.168.1.29, via llama-gate -> 503 in
 #      ~2s col PC spento; una richiesta alla volta, quindi regge quando il
-#      cloud e' a quota/429. Contesto reale 196608: un prompt che lo supera
+#      cloud e' a quota/429. Contesto reale 98304 (ex 196608 fino al
+#      2026-12-05): un prompt che lo supera
 #      puo' 400 qui, la catena prosegue - hop sprecato, non fatale)
 #   2) openrouter/free (cloud, GRATIS: meta-router che sceglie da solo il
 #      miglior modello free disponibile lato OpenRouter)
@@ -433,26 +436,32 @@ CONTEXT_BY_PREFIX = (
     # (syn:small:text). Duplicato in PINNED_CONTEXT (unica fonte usata da
     # _window_for, che consulta questo valore solo come ultima spiaggia).
     ("hybrid-model", 196608),
-    # GRUPPO hybrid-small-model: 196608 = il MINIMO vero tra i membri
-    # (syn:small:text). Serve l'entry ESATTA perche' il match a prefisso
-    # "hybrid-model" qui sopra NON cattura "hybrid-small-model". Duplicato in
-    # PINNED_CONTEXT, che _window_for consulta per primo.
-    ("hybrid-small-model", 196608),
+    # GRUPPO hybrid-small-model: 98304 dal 2026-12-06 (decisione utente): il
+    # contesto promesso non puo' superare il link piu' piccolo del percorso,
+    # cioe' il hop locale small-model (sotto i membri da 196608/262144 ci
+    # passano TUTTE le richieste del gruppo). Serve l'entry ESATTA perche' il
+    # match a prefisso "hybrid-model" qui sopra NON cattura
+    # "hybrid-small-model". Duplicato in PINNED_CONTEXT, che _window_for
+    # consulta per primo.
+    ("hybrid-small-model", 98304),
     # Membri del gruppo piccolo (deployment dedicati: stessi upstream dei
-    # gemelli synthetic/syn:small:* ma nome diverso, vedi config.yaml). Per il
-    # contesto REALE vale comunque il listing di litellm (_window_for legge
-    # prima _DYN_CTX e poi il registro); questi sono il floor statico.
-    ("hybrid-small/syn:small:text", 196608),
-    ("hybrid-small/syn:small:vision", 262144),
-    # locali: 196608 dal 2026-11-23, ALLINEATI a
-    # /home/blast/.config/llama-swap/config.yaml su 192.168.1.29. local-model
-    # (Strata, RX 7800 XT): --context 196608 --kv k8v4
-    # --vram-reserve-mib 2048 (262144 fino al 2026-11-22, 229376 fino al
-    # 2026-11-23). small-model (llama-server, RTX 3060 12GB): --ctx-size
-    # 196608 --cache-type-k/v q4_0 -ngl all --fit off - MISURATO: 262144 NON
+    # gemelli synthetic/syn:small:* ma nome diverso, vedi config.yaml).
+    # Ribassati a 98304 il 2026-12-06 (ALLINEATI a config): il contesto del
+    # gruppo e' il link piu' piccolo del percorso, il hop small-model. I
+    # gemelli DIRECT (sotto, nel block synthetic) restano ai contesti REALI.
+    ("hybrid-small/syn:small:text", 98304),
+    ("hybrid-small/syn:small:vision", 98304),
+    # locali, ALLINEATI a /home/blast/.config/llama-swap/config.yaml su
+    # 192.168.1.29. local-model: 196608 dal 2026-11-23 (Strata, RX 7800 XT:
+    # --context 196608 --kv k8v4 --vram-reserve-mib 2048; 262144 fino al
+    # 2026-11-22, 229376 fino al 2026-11-23). small-model (llama-server,
+    # RTX 3060 12GB): 98304 dal 2026-12-06 (Q5_K_M + mmproj-f16 + draft
+    # DFlash, --cache-type-k/v q8_0, -ngl all, --fit off; era 196608 con
+    # q4_0 dal 2026-11-23 al 2026-12-05). MISURATO 2026-11-20: 262144 NON
     # carica (CUDA OOM nel warm-up di load), 245760 lascia 1148 MiB.
-    # Stesso numero per entrambi i locali: 196608 = anche il MINIMO del
-    # gruppo hybrid-model. Il valore 163840 usato in passato era solo una
+    # I due locali ORA NON sono piu' lo stesso numero: il MINIMO del gruppo
+    # hybrid-model e' di nuovo syn:small:text = 196608 (small-model non ne
+    # fa piu' parte). Il valore 163840 usato in passato era solo una
     # riduzione per RAM/VRAM rimasta qui a mano: il clamp lavorava con 98k di
     # stanza in meno. synthetic: i
     # 13 modelli sono entry ESPLICITE in config
@@ -463,7 +472,7 @@ CONTEXT_BY_PREFIX = (
     # (est 148443 < 524288, _DYN_CTX vuoto al momento dell'incidente): la
     # tabella statica ora e' vera per-modello e non dipende dal daemon.
     ("local-model", 196608),
-    ("small-model", 196608),
+    ("small-model", 98304),
     # 142 (cheap stack): STESSO modello sul 142, ma llama-server gira con
     # "--ctx-size 4096 --parallel 1" -> 4096 token reali per richiesta.
     # Va PRIMA del prefisso "embedding-model": _context_for fa due passate
@@ -630,14 +639,14 @@ HYBRID_TIER1 = ("synthetic/syn:large:text", "local-model")
 # e' stato svuotato dal pre-filtro). Cambia con la CAPACITA' della richiesta
 # (richiesta utente 2026-11-24: "... if no vision, else ..."):
 #   - testo:  syn:small:text (text-only dichiarato, 196608)
-#   - vision: syn:small:vision, poi small-model (entrambi vision-capable)
+#   - vision: syn:small:vision (small-model esce dal gruppo il 2026-12-06)
 # Il tier 1 NON viene saltato sulle richieste vision: entrambi i suoi membri
 # dichiarano supports_vision: true (syn:large:text 524288, local-model), quindi
 # la qualita' resta davanti e il ramo vision scatta quando il tier 1 e' giu' o
 # a quota zero. gemini-flash-latest NON e' piu' un membro: ora e' una delle
 # riserve free dinamiche (HYBRID_RESERVE_POOLS, pool "gemini/").
 HYBRID_TIER2_TEXT = ("synthetic/syn:small:text",)
-HYBRID_TIER2_VISION = ("synthetic/syn:small:vision", "small-model")
+HYBRID_TIER2_VISION = ("synthetic/syn:small:vision",)
 # PESI del riparto DENTRO il tier 1 (somma 1.0). Regola: qualita' prima, ma
 # senza accodare tutto sul primario quando arrivano richieste concorrenti.
 #   - a carico ZERO il filtro NON decide: lascia il tier a least-busy, che
@@ -656,11 +665,15 @@ HYBRID_SPLIT_WEIGHTS = {"synthetic/syn:large:text": 0.6,
 # riporta il MASSIMO tra i membri (524288). Dimensionare la cascata su 524288
 # manderebbe prompt oltre la finestra di syn:small:text (400 upstream) e
 # produrrebbe max_tokens che i membri cloud rifiutano.
-# hybrid-small-model: STESSO numero perche' il minimo vero dei suoi membri
-# (syn:small:text) e' di nuovo 196608; syn:small:vision ne ammetterebbe 262144
-# ma il gruppo non puo' promettere il massimo dei membri (vedi sopra).
+# hybrid-model: 196608 = MINIMO tra i membri (syn:small:text), ORA di nuovo
+# il vero tetto del gruppo: small-model ne esce il 2026-12-06 (richiesta
+# utente). hybrid-small-model: 98304 dal 2026-12-06 (decisione utente): i
+# membri ammetterebbero 196608/262144, ma OGNI richiesta del gruppo passa dal
+# hop locale small-model (98304) quando il membro fallisce, e la compattazione
+# del gruppo usa lui per primo (COMPACTOR_OVERRIDE): il contesto promesso non
+# puo' superare il link piu' piccolo del percorso.
 PINNED_CONTEXT = {HYBRID_PUBLIC: 196608, HYBRID_GROUP: 196608,
-                  HYBRID_SMALL_PUBLIC: 196608, HYBRID_SMALL_GROUP: 196608}
+                  HYBRID_SMALL_PUBLIC: 98304, HYBRID_SMALL_GROUP: 98304}
 # Riserve di ULTIMA RISORSA (free): le wildcard NON possono essere membri di
 # un routing_group - il pattern verrebbe scelto alla lettera e all'upstream
 # arriverebbe model="*" (400, misurato). Si espandono per-request dai listing
@@ -678,20 +691,19 @@ HYBRID_RESERVE_MAX = len(HYBRID_RESERVE_POOLS)   # un gradino per pool
 # CATENA di ripiego di hybrid-model quando il membro scelto non risponde
 # (quota 402, 429, 5xx, timeout). Ordine RICHIESTO dall'utente il 2026-11-24:
 #   testo:  local-model -> syn:small:text
-#   vision: syn:small:vision -> small-model
+#   vision: syn:small:vision
 # e solo DOPO le riserve free di HYBRID_RESERVE_POOLS. Non e' una rotazione:
 # questi nomi vengono provati solo quando il gruppo ha gia' fallito.
-# I due rami NON sono simmetrici di proposito: syn:small:text e' text-only
-# (mettarlo davanti a una richiesta con immagine sarebbe un 400 garantito),
-# mentre nel ramo vision servono entrambi i nomi vision-capable - e small-model
-# (llama-swap, una richiesta alla volta) e' l'ultimo locale utile quando anche
-# syn:small:vision e' a quota zero.
-# NOTA: small-model entra nella catena di UN SOLO modello (il gruppo); le
-# richieste DIRETTE di small-model restano con fallbacks=[] (vedi il ramo
-# `model == "small-model"`). Vale lo stesso per syn:small:text/vision, che
-# hanno la loro catena statica SYN_SMALL_*_FALLBACKS.
+# L'ordine e' dell'utente 2026-11-24, ripulito il 2026-12-06 (richiesta
+# utente): small-model esce dal ramo vision insieme al pool. I due rami
+# restano asimmetrici di proposito: syn:small:text e' text-only (mettarlo
+# davanti a una richiesta con immagine sarebbe un 400 garantito).
+# NOTA: dal 2026-12-06 small-model non entra in nessuna catena di
+# hybrid-model; le sue richieste DIRETTE restano con fallbacks=[] (vedi il
+# ramo `model == "small-model"`). Resta invece il gradino locale delle
+# catene statiche SYN_SMALL_*_FALLBACKS e il primo hop di hybrid-small.
 HYBRID_CHAIN_TEXT = ("local-model", SYN_SMALL_TEXT)
-HYBRID_CHAIN_VISION = (SYN_SMALL_VISION, "small-model")
+HYBRID_CHAIN_VISION = (SYN_SMALL_VISION,)
 
 
 def _register_hybrid_listing():
@@ -736,12 +748,14 @@ def _register_hybrid_listing():
             "supports_response_schema": True,
             "supports_reasoning": True,
         }
-        # hybrid-small-model: stesso contesto (196608 = il minimo vero dei due
-        # membri, PINNED_CONTEXT), ma output a 65536 perche' E' il tetto dei
-        # suoi membri (syn:small:text e syn:small:vision dichiarano entrambi
+        # hybrid-small-model: contesto PINNATO a 98304 (PINNED_CONTEXT: il
+        # link piu' piccolo del percorso e' il hop small-model, decisione
+        # utente 2026-12-06); output a 65536 perche' E' il tetto dei suoi
+        # membri (syn:small:text e syn:small:vision dichiarano entrambi
         # 65536): qui non c'e' nessun membro da 131072 come in hybrid-model,
         # quindi pubblicare 131072 significherebbe promettere di piu'.
-        _caps_small = dict(_caps, max_output_tokens=65536, max_tokens=65536)
+        _caps_small = dict(_caps, max_input_tokens=98304,
+                           max_output_tokens=65536, max_tokens=65536)
         _litellm.register_model({
             HYBRID_PUBLIC: dict(_caps),
             HYBRID_GROUP: dict(_caps),
@@ -1912,7 +1926,8 @@ def _expand_wildcards(names):
 # reale resta ~1000 token, quindi non costa tempo: ~40 s a 23 tok/s).
 MAP_OUTPUT_TOKENS = 4096
 BRIEF_RETRY_TOKENS = 8192
-MAP_CHUNK_INPUT_TOKENS = 90000  # + output < contesto dei piu' piccoli (131072)
+MAP_CHUNK_INPUT_TOKENS = 90000  # + output < contesto dei piu' piccoli
+# (il locale small-model: 98304 dal 2026-12-06; cloud floor 131072)
 MAP_MAX_CHUNKS = 8
 # Timeout di UNA chiamata di riassunto. Con i chunk larghi di un compattatore
 # LOCALE (fino a COMPACTOR_INPUT_TOKENS) il prefill da solo costa: misurato
@@ -1933,13 +1948,13 @@ MAP_ORIGIN = "context_map_reduce"
 #   small-model (RTX 3060 12GB, Ornith-1.5-9B Q4_K_M + mmproj Q8, KV q4_0,
 #   --fit off): --ctx-size 262144 NON CARICA (CUDA OOM dentro
 #   server_context_impl::load_model -> il warm-up decodifica l'intero
-#   contesto), 245760 carica con 1148 MiB liberi. Dal 2026-11-23 il
-#   --ctx-size e' 196608 su ENTRAMBI i locali: lascia margine vero a un
-#   browser/Xorg che cresce (ogni 16k di ctx costa ~215 MiB).
-#   Prefill: 1178 tok/s su codice denso -> 196k tok in ~167 s.
+#   contesto), 245760 carica con 1148 MiB liberi. Dal 2026-11-23 al
+#   2026-12-05 il --ctx-size era 196608 su ENTRAMBI i locali; dal
+#   2026-12-06 small-model e' 98304 sul motore (Q5_K_M + mmproj-f16 + draft
+#   DFlash, KV q8_0) e il tetto qui sotto segue.
+#   Prefill: 1178 tok/s su codice denso -> 98k tok in ~85-140 s.
 #   local-model (RX 7800 XT 16GB, Strata, --vram-reserve-mib 2048): 262144
-#   reggeva (15.0 GiB usati) ma dal 2026-11-23 e' sceso a 196608, allineato
-#   a small-model, cosi' un solo numero vale per entrambi i locali.
+#   reggeva (15.0 GiB usati) ma dal 2026-11-23 e' sceso a 196608 e ci resta.
 # Conseguenza del valore sbagliato: small-model moriva a OGNI richiesta
 # (84 crash CUDA in un giorno), la cascata restava senza operaio e finiva in
 # 413 "T2:no-gain" (incidente 2026-11-20 17:23, prompt 265182 tok).
@@ -1957,13 +1972,20 @@ MAP_ORIGIN = "context_map_reduce"
 #     ~700-900 tok/s + 1187 token di sintesi a ~23 tok/s). Il tetto a 131072
 #     non serve piu'.
 #   - 163840 = 20 x 8192: il piu' largo che resta dentro UNA chiamata
-#     (MAP_TIMEOUT_S 420 s) con margine; il contesto del motore (196608)
-#     lascia ~33k token per output + template, e la richiesta FINALE (non il
-#     chunk) resta li'.
+#     (MAP_TIMEOUT_S 420 s) con margine; il contesto del motore (196608,
+#     local-model) lascia ~33k token per output + template, e la richiesta
+#     FINALE (non il chunk) resta li'.
+#   - 2026-12-06, small-model: motore a 98304 -> tetto 81920 (20 x 4096):
+#     un chunk pieno + sintesi + template ci sta e il prefill resta nel
+#     budget. E' anche il nuovo tetto della MAP locale per questo modello.
 # Oltre: un chunk da 196k costa ~350 s di solo prefill e sfonda il budget di
 # livello (WORKER_TIME_BUDGET_S) al primo chunk -> riassunti parziali.
 COMPACTOR_INPUT_TOKENS = {
-    "small-model": 163840,
+    # 2026-12-06: small-model ha il contesto del motore a 98304 (KV q8_0):
+    # il tetto scende a 81920 (20 x 4096), cosi' un chunk pieno + sintesi
+    # (MAP_OUTPUT_TOKENS 4096) + template resta DENTRO la finestra.
+    "small-model": 81920,
+    # local-model: motore a 196608, il tetto storico sta ancora dentro.
     "local-model": 163840,
 }
 
@@ -4390,10 +4412,11 @@ class ReasoningClamp(CustomLogger):
         # modelli; small-model NON e' piu' il fallback universale di tutti i
         # modelli (regola del 2026-10-25, ancora valida per ogni ramo che non
         # sia elencato qui). Oggi small-model e' il gradino LOCALE di
-        # syn:small:text/vision (SYN_SMALL_*_FALLBACKS) e del ramo vision
-        # della catena del GRUPPO hybrid-model (HYBRID_CHAIN_VISION, dopo
-        # syn:small:vision). Le richieste DIRETTE di small-model restano senza
-        # fallback, perche' e' il ramo qui sotto che le governa.
+        # syn:small:text/vision (SYN_SMALL_*_FALLBACKS) e il primo hop di
+        # hybrid-small (HYBRID_SMALL_CHAIN). Il 2026-12-06 esce dal gruppo
+        # hybrid-model: non e' piu' ne' membro ne' gradino della sua catena.
+        # Le richieste DIRETTE di small-model restano senza fallback, perche'
+        # e' il ramo qui sotto che le governa.
         if self._internal(data):
             # chiamata INTERNA della cascata (B/T/T2/E): stesso modello della
             # richiesta e NESSUN fallback - un hop su un altro modello
@@ -4478,8 +4501,9 @@ class ReasoningClamp(CustomLogger):
         elif model in (HYBRID_PUBLIC, HYBRID_GROUP):
             # CATENA del gruppo: i NOSTRI locali PRIMA (richiesta utente
             # 2026-11-24: testo -> local-model, syn:small:text; vision ->
-            # syn:small:vision, small-model: vedi HYBRID_CHAIN_TEXT/VISION),
-            # poi le riserve free di ULTIMA RISORSA (HYBRID_RESERVE_POOLS:
+            # syn:small:vision; small-model esce dal gruppo il 2026-12-06 -
+            # vedi HYBRID_CHAIN_TEXT/VISION), poi le riserve free di
+            # ULTIMA RISORSA (HYBRID_RESERVE_POOLS:
             # openrouter/free, ollama-cloud, groq, gemini, cloudflare).
             # Partono SOLO se il membro scelto dal gruppo ha gia' fallito: a
             # quota zero (402) il membro resta "sano" per litellm (nessun
@@ -4663,7 +4687,7 @@ class ReasoningClamp(CustomLogger):
         Ordine voluto (richiesta utente 2026-11-24): finito il quota dei
         provider a pagamento, la richiesta deve finire sui nostri modelli
         locali, nell'ordine di HYBRID_CHAIN_TEXT (local-model -> syn:small:text)
-        o di HYBRID_CHAIN_VISION (syn:small:vision -> small-model) secondo la
+        o di HYBRID_CHAIN_VISION (syn:small:vision, dal 2026-12-06) secondo la
         capacita' della richiesta. Le riserve free vengono DOPO perche' sono il
         ripiego quando i locali non possono servire la richiesta: llama-swap ne
         serve UNA alla volta (un locale occupo e' un 429/503 in coda), il PC
