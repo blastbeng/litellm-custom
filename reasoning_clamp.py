@@ -1,28 +1,44 @@
 """Callback litellm: gestione/cascata di reasoning_effort per provider.
 
-Direttiva utente 2026-12-04 (sostituisce quella del 2026-11-14): default
-"medium" per tutti i modelli che lo supportano; altrimenti il parametro NON
-viene inviato e vale il default del modello (che e' medium). Non si inietta
-piu' xhigh/high di default. Il valore che passa il client (es. da AiderDesk)
-ha precedenza (low/high/medium/none restano), ma xhigh/max vengono SEMPRE
-riportati a "medium" - o rimossi se il modello non lo supporta.
+Direttiva utente 2026-12-06 (sostituisce quelle del 2026-12-04 e del
+2026-11-14): il reasoning_effort NON viene piu' iniettato di default. Se il
+client non manda nulla e nessun header lo chiede, il parametro non parte e
+vale il default del MODELLO (qualunque esso sia). Il valore si puo' imporre
+per-richiesta con l'header (l'header VINCE sul body):
 
-- groq/*   : i modelli reasoning (openai/gpt-oss-*, qwen/*) accettano solo
-  low/medium/high -> xhigh/max clamped a "medium", default "medium".
-  Gli ALTRI modelli Groq (allam-2-7b, whisper-*, prompt-guard) rispondono
-  400 a QUALSIASI reasoning_effort -> parametro rimosso.
-- gemini/* : valori validi high/medium/low/minimal/none ("xhigh" non
-  esiste) -> xhigh/max clamped a "medium"; default "medium" se il client non
-  passa nulla (gemini e gemma lo accettano tutti).
+    x-litellm-reasoning-effort: <low|medium|high|xhigh|max|minimal|none>
+    x-reasoning-effort:         <idem>            (alias)
+
+I valori speciali default|auto|model|omit|unset forzano l'OMISSIONE (torna
+al default del modello). La normalizzazione e' automatica e IDEMPOTENTE
+(_normalize_effort): se il valore e' nel vocabolario del modello resta, se e'
+xhigh/max scende al MASSIMO valido del modello, altrimenti al valore
+supportato piu' alto che non supera la richiesta. Il vocabolario viene dal
+listing DAL VIVO (_DYN_EFFORTS: synthetic reasoning_parameters.efforts,
+cloudflare supported_efforts) oppure da vocabolari statici per i provider che
+non lo espongono (Gemini high/medium/low/minimal/none, Groq gpt-oss
+high/medium/low, Groq qwen +none/default). Dove il provider non dichiara
+nulla (openrouter/*, ollama-cloud/*) il valore passa INALTERATO.
+
+- groq/*   : solo i modelli reasoning (openai/gpt-oss-*, qwen/*) accettano
+  reasoning_effort; gli ALTRI (allam-2-7b, whisper-*, prompt-guard)
+  rispondono 400 a QUALSIASI valore -> parametro sempre rimosso.
+- gemini/* : high/medium/low/minimal/none (verificato 2026-12-06 contro
+  l'endpoint OpenAI-compat: xhigh e max sono 400 secco) -> xhigh/max
+  scendono a "high".
 - cloudflare/* (Workers AI) : la validazione e' PER-MODELLO e il 400 e'
   secco -> il parametro si manda SOLO se il listing (cloudflare-gw) espone
-  supported_efforts e il valore e' tra quelli (xhigh/max scivolano su
-  medium); senza lista pubblica viene RIMOSSO e vale il default
-  Cloudflare (verificato 2026-11-18: qwen3.8-27b rifiuta "high",
-  gpt-oss-120b rifiuta "xhigh", glm-4.7-flash rifiuta none/max/xhigh).
-- Gli altri modelli (synthetic/*, openrouter/*, ollama-cloud/*, cheap/auto,
-  locale) usano "medium": in config.yaml per openrouter/ollama-cloud, in
-  questa callback per synthetic.
+  supported_efforts e il valore e' tra quelli; senza lista pubblica viene
+  RIMOSSO e vale il default Cloudflare (verificato 2026-11-18: qwen3.8-27b
+  rifiuta "high", gpt-oss-120b rifiuta "xhigh", glm-4.7-flash rifiuta
+  none/max/xhigh).
+- synthetic/* : lista dal listing (i modelli sono tolleranti, ma la lista
+  dice quali valori sono davvero dichiarati); modello sconosciuto -> il
+  valore passa inalterato.
+- hybrid-model / hybrid-small-model : il membro si scopre DOPO questo hook,
+  quindi il valore viaggia nel metadata e viene normalizzato dal
+  async_pre_call_deployment_hook sul modello CONCRETO di ogni hop (retry e
+  fallback compresi).
 
 POLICY FALLBACK per-modello (richiesta utente 2026-10-02, wildcard-safe):
 le chiavi dei fallback in config.yaml NON supportano wildcard (litellm
@@ -534,18 +550,16 @@ CONTEXT_BY_PREFIX = (
     ("cloudflare/", 24000),
 )
 
-# --- reasoning_effort SUPPORTATI per-modello (synthetic) ---
-# Direttiva utente 2026-12-04: default "medium" SOLO se il modello lo
-# supporta; altrimenti il parametro NON viene inviato (vale il default del
-# modello, che e' medium). Niente piu' xhigh/high iniettati di default.
-# Prima di questa tabella xhigh era un default STATICO in litellm_params su
-# TUTTI i modelli synthetic, anche su quelli che non lo elencano (syn:small:
-# text, syn:large:vision, GLM-5.3*, Kimi-K3, ...): comportamento sbagliato e,
-# sulla rotta /v1/messages (bridge OpenAI Responses), 400 secco perche' li'
-# litellm valida `reasoning.effort` contro il cost map (drop_params: false).
-# Valori dal listing api.synthetic.new (campo reasoning_parameters.efforts,
-# verificato il 2026-11-14); _DYN_EFFORTS li rilegge DAL VIVO e ha la
-# precedenza, questa tabella e' il fallback quando il listing non risponde.
+# --- reasoning_effort SUPPORTATI per-modello / per-provider ---
+# Direttiva utente 2026-12-06: NESSUN default iniettato (vale quello del
+# modello); il vocabolario qui sotto serve a NORMALIZZARE il valore chiesto
+# dal client/header (_normalize_effort): xhigh/max -> massimo valido, gli
+# altri valori fuori lista -> il piu' alto supportato che non li supera.
+# Valori synthetic dal listing api.synthetic.new (reasoning_parameters.
+# efforts, verificato il 2026-11-14); _DYN_EFFORTS li rilegge DAL VIVO e ha
+# la precedenza, questa tabella e' il fallback quando il listing non risponde.
+# I vocabolari dei provider SENZA lista per-modello (Gemini e Groq) sono
+# statici e verificati contro gli upstream il 2026-12-06.
 EFFORTS_BY_MODEL = (
     ("synthetic/syn:large:text", ("none", "low", "high", "xhigh", "max")),
     ("synthetic/syn:small:text", ("none", "low", "medium", "high")),
@@ -564,6 +578,22 @@ EFFORTS_BY_MODEL = (
     ("synthetic/hf:nomic-ai/nomic-embed-text-v1.5", ()),
     # NVIDIA Nemotron: non compare nel listing chat -> SCONOSCIUTO; il ramo
     # synthetic/ non inietta allora nulla (vale il default del modello).
+    # Gemini (OpenAI-compat): verificato 2026-12-06 su gemini-2.5-flash,
+    # gemini-3-flash-preview e gemini-3.1-flash-lite -> none/minimal/low/
+    # medium/high 200, xhigh rifiutato ("Thinking level XHIGH is not
+    # supported"), max rifiutato ("Invalid reasoning_effort: max"). Quindi
+    # xhigh/max scendono a "high", che e' il massimo VALIDO su Gemini.
+    ("gemini/", ("high", "medium", "low", "minimal", "none")),
+    # "models/..." NATIVO (arriva al deployment hook come
+    # "openai/models/gemini-...", vedi _efforts_for_concrete): stesso
+    # vocabolario della wildcard gemini/*.
+    ("models/gemini", ("high", "medium", "low", "minimal", "none")),
+    # Groq reasoning (verificato 2026-12-06): gpt-oss-120b/20b/safeguard
+    # accettano SOLO low/medium/high; qwen3.8-27b accetta anche none/default
+    # (rifiuta "minimal": "invalid Qwen3.8 reasoning_effort"). I modelli Groq
+    # NON reasoning non hanno voce: il ramo groq/ li droppa comunque.
+    ("groq/openai/gpt-oss", ("high", "medium", "low")),
+    ("groq/qwen/", ("high", "medium", "low", "none", "default")),
 )
 
 DEFAULT_CONTEXT = 131072  # il piu' piccolo: clamp conservativo per l'ignoto
@@ -1406,26 +1436,205 @@ def _efforts_for(model):
     return None
 
 
-def _pick_effort(requested, supported):
-    """Applica la direttiva utente 2026-12-04 sul reasoning_effort.
+# Header per-richiesta del reasoning_effort (l'header VINCE sul body; vedi
+# _header_effort). Restano header semplici: NON vengono inoltrati all'upstream
+# (forward_client_headers_to_llm_api non e' attivo) e litellm non li rimuove
+# da proxy_server_request["headers"] perche' non sono nella lista dei secret.
+REASONING_HEADERS = ("x-litellm-reasoning-effort", "x-reasoning-effort")
+# Livelli di "profondita'" del reasoning: serve SOLO a ordinare i valori dei
+# provider (0 = minimo). Non e' un vincolo di validita': un valore e' valido
+# se compare nel vocabolario del modello.
+EFFORT_LEVELS = {
+    "none": 0,
+    "minimal": 1,
+    "low": 2,
+    "medium": 3,
+    "high": 4,
+    "xhigh": 5,
+    "max": 6,
+}
+# Valori che NON sono un effort ma "torna al default del modello": l'effort
+# viene OMESSO. (Attenzione: "none" NON e' in questa lista - e' un valore
+# vero, accettato da Gemini/synthetic/Groq-qwen.)
+EFFORT_OMIT = frozenset(("default", "auto", "omit", "unset", "model",
+                         "provider-default"))
 
-    - default (client silenzioso): "medium" se supportato, altrimenti NIENTE
-      parametro (vale il default del modello, che e' medium);
-    - client esplicito: xhigh/max vengono SEMPRE riportati a "medium" (anche
-      quando il modello li elenca: direttiva utente 2026-12-04 "medium per
-      tutto"), altrimenti il parametro viene DROPPATO; low/high/medium/none
-      restano come chiesti;
-    - niente piu' xhigh/high iniettati di default (direttiva 2026-11-14
-      superata).
+
+def _request_headers(data):
+    """Header del client, gia' "logging safe", da qualunque punto in cui
+    litellm li copia (proxy_server_request, metadata, litellm_metadata)."""
+    hdrs = ((data.get("proxy_server_request") or {}).get("headers")
+            or (data.get("metadata") or {}).get("headers")
+            or (data.get("litellm_metadata") or {}).get("headers")
+            or {})
+    return hdrs if isinstance(hdrs, dict) else {}
+
+
+def _header_effort(data):
+    """reasoning_effort richiesto via header (case-insensitive), o None.
+
+    Il primo header presente vince: x-litellm-reasoning-effort, poi l'alias
+    x-reasoning-effort. Stringa vuota = header presente ma senza valore ->
+    None (nessun override).
     """
-    if not requested:
-        return "medium" if "medium" in supported else None
-    eff = str(requested).strip().lower()
-    if eff in ("xhigh", "max"):
-        return "medium" if "medium" in supported else None
-    if eff in supported:
-        return eff
-    return eff
+    hdrs = _request_headers(data)
+    if not hdrs:
+        return None
+    wanted = {h.lower() for h in REASONING_HEADERS}
+    found = {}
+    for key, val in hdrs.items():
+        if isinstance(key, str) and key.lower() in wanted and val is not None:
+            txt = str(val).strip()
+            if txt:
+                found[key.lower()] = txt
+    for name in REASONING_HEADERS:
+        if name in found:
+            return found[name]
+    return None
+
+
+def _top_effort(supported):
+    """Il valore di effort PIU' ALTO riconosciuto in ``supported``."""
+    best = None
+    for e in supported:
+        lvl = EFFORT_LEVELS.get(str(e).strip().lower())
+        if lvl is None:
+            continue
+        if best is None or lvl > EFFORT_LEVELS[best]:
+            best = str(e).strip().lower()
+    return best
+
+
+def _floor_effort(supported):
+    """Il valore di effort PIU' BASSO riconosciuto in ``supported``."""
+    best = None
+    for e in supported:
+        lvl = EFFORT_LEVELS.get(str(e).strip().lower())
+        if lvl is None:
+            continue
+        if best is None or lvl < EFFORT_LEVELS[best]:
+            best = str(e).strip().lower()
+    return best
+
+
+def _normalize_effort(requested, supported):
+    """Riporta ``requested`` al vocabolario ``supported`` del modello.
+
+    Ritorna (valore|None, azione) con azione in
+    keep / clamp / clamp-max / clamp-min / drop / omit / pass.
+
+    Direttiva utente 2026-12-06: nessun default nostro (client silenzioso ->
+    OMIT, vale il default del modello) e traduzione AUTOMATICA e IDEMPOTENTE:
+    - ``supported is None`` -> provider senza lista: il valore passa
+      INALTERATO (openrouter/*, ollama-cloud/*, synthetic sconosciuto...);
+    - lista VUOTA -> modello senza reasoning (embedding): DROP;
+    - valore in lista -> invariato (idempotenza: un secondo passaggio non
+      cambia nulla);
+    - xhigh/max fuori lista -> MASSIMO valido del modello (es. Gemini: high,
+      Groq gpt-oss: high, syn:large:vision: max);
+    - altro valore fuori lista -> il supportato piu' alto che NON supera la
+      richiesta; se la richiesta e' sotto il minimo -> il minimo;
+    - token sconosciuto con lista autorevole -> DROP (un 400 certo non
+      conviene: meglio il default del modello).
+    """
+    if requested is None:
+        return None, "omit"
+    val = str(requested).strip().lower()
+    if not val or val in EFFORT_OMIT:
+        return None, "omit"
+    if supported is None:
+        return val, "pass"
+    supported = tuple(str(s).strip().lower() for s in supported
+                      if str(s).strip())
+    if not supported:
+        return None, "drop"
+    if val in supported:
+        return val, "keep"
+    lvl = EFFORT_LEVELS.get(val)
+    if lvl is None:
+        return None, "drop"
+    if lvl >= EFFORT_LEVELS["xhigh"]:
+        top = _top_effort(supported)
+        return (top, "clamp-max") if top else (None, "drop")
+    best = None
+    for e in supported:
+        el = EFFORT_LEVELS.get(e)
+        if el is None or el > lvl:
+            continue
+        if best is None or el > EFFORT_LEVELS[best]:
+            best = e
+    if best is not None:
+        return best, "clamp"
+    low = _floor_effort(supported)
+    return (low, "clamp-min") if low else (None, "drop")
+
+
+def _deployment_native(model):
+    """Toglie il prefisso-provider di litellm da un id CONCRETO di
+    deployment ("openai/syn:large:text" -> "syn:large:text")."""
+    native = str(model or "")
+    for pre in ("openai/", "openai_like/", "hosted_vllm/"):
+        if native.startswith(pre):
+            return native[len(pre):]
+    return native
+
+
+# api_base -> prefisso PUBBLICO del nostro deployment: e' il segnale
+# AUTOREVOLE del provider a cui l'hop sta davvero parlando. L'id nativo da
+# solo non basta ("free" di openrouter, "glm-5.3-flash" di ollama-cloud) e
+# provare i prefissi in sequenza era SBAGLIATO: "gemini/free" matcha la
+# wildcard "gemini/" e dava il vocabolario Gemini a un modello OpenRouter.
+_API_BASE_PROVIDER = (
+    ("synthetic.new", "synthetic/"),
+    ("cloudflare-gw", "cloudflare/"),
+    ("groq-gw", "groq/"),
+    ("gemini-gw", "gemini/"),
+    ("openrouter-gw", "openrouter/"),
+    ("ollama.com", "ollama-cloud/"),
+)
+
+
+def _efforts_for_concrete(model, api_base=None):
+    """Vocabolario per il modello CONCRETO di un tentativo (deployment hook).
+
+    Nel pre_call_hook si vede solo il nome PUBBLICO (spesso un gruppo
+    wildcard/hybrid), qui invece il router ha gia' scelto il deployment e
+    ``kwargs["model"]`` e' litellm_params.model (es. "openai/syn:large:text",
+    "openai/openai/gpt-oss-120b" per groq, "openai/models/gemini-..."
+    per gemini, "openai/free" per openrouter/free). Il provider si ricava,
+    in ordine: dalla FORMA dell'id nativo (syn:/hf: -> synthetic, models/ ->
+    gemini), poi dall'api_base dell'hop (_API_BASE_PROVIDER). None =
+    provider senza lista -> passthrough (nessun rischio: il valore passa
+    inalterato, come per openrouter/* e ollama-cloud/*).
+    """
+    native = _deployment_native(model)
+    if native.startswith(("syn:", "hf:")):
+        return _efforts_for("synthetic/" + native)
+    if native.startswith("models/"):
+        found = _efforts_for(native)
+        if found is not None:
+            return found
+    base = str(api_base or "").lower()
+    for mark, pre in _API_BASE_PROVIDER:
+        if mark in base:
+            return _efforts_for(pre + native)
+    return _efforts_for(native)
+
+
+def _meta_effort(kwargs):
+    """Effort GREZZO lasciato da _apply nel metadata (gruppi hybrid).
+
+    Nel pre_call_hook di un gruppo il membro non e' ancora scelto: il valore
+    richiesto (body o header) viaggia qui e il deployment hook lo normalizza
+    sul modello CONCRETO dell'hop.
+    """
+    for key in ("metadata", "litellm_metadata"):
+        md = kwargs.get(key)
+        if isinstance(md, dict):
+            val = md.get("rclamp_effort")
+            if val:
+                return val
+    return None
 
 
 def _refresher_proxy_models():
@@ -4533,84 +4742,78 @@ class ReasoningClamp(CustomLogger):
             # futuro): NESSUN fallback (richiesta utente
             # 2026-10-25: la catch-all "*": ["small-model"] e' stata rimossa).
             data["fallbacks"] = []
-        # --- reasoning_effort per-provider ---
-        eff = data.get("reasoning_effort")
+        # --- reasoning_effort: header > body, NESSUN default nostro --------
+        # Direttiva utente 2026-12-06 (supera quelle del 2026-12-04/11-14):
+        # l'effort NON viene iniettato di default - se il client non manda
+        # nulla (e nessun header lo chiede) il parametro non parte e vale il
+        # default del MODELLO. L'header x-litellm-reasoning-effort (alias
+        # x-reasoning-effort) VINCE sul body; i valori speciali
+        # default|auto|model|omit|unset forzano l'OMISSIONE (annullano anche
+        # un "medium" mandato dal client). _normalize_effort traduce
+        # xhigh/max nel MASSIMO valido del modello, in modo idempotente.
+        # Il default di un eventuale litellm_params si fonderebbe DOPO questo
+        # hook: per questo il parametro si toglie SEMPRE e lo si rimette solo
+        # col valore normalizzato (o non lo si rimette affatto).
+        body_eff = data.get("reasoning_effort")
+        hdr_eff = _header_effort(data)          # header VINCE sul body
+        eff = hdr_eff if hdr_eff is not None else body_eff
+        data.pop("reasoning_effort", None)
         if model in HYBRID_ALL:
-            # Il gruppo mescola provider con vocabolari diversi e il membro lo
-            # si scopre solo DOPO la selezione, non qui: "xhigh"/"max" NON sono
-            # validi su Gemini (che accetta high/medium/low/minimal/none) e
-            # "medium" NON e' elencato da syn:large:text / syn:large:vision
-            # (tabella EFFORTS_BY_MODEL) -> nessun valore e' sicuro per TUTTI i
-            # membri. Direttiva utente 2026-12-04: niente reasoning alto
-            # iniettato, quindi xhigh/max vengono RIMOSSI e vale il default
-            # del membro scelto (medium). Nessuna INIEZIONE quando il client
-            # non manda nulla (richiesta utente 2026-11-23).
-            if eff in ("xhigh", "max"):
-                data.pop("reasoning_effort", None)
-        if model.startswith("groq/"):
-            native = model[len("groq/"):]
-            if eff in ("xhigh", "max"):
-                eff = "medium"
-            if any(native.startswith(p) for p in GROQ_REASONING):
-                if not eff:
-                    eff = "medium"
+            # Il gruppo mescola provider con vocabolari diversi e il membro
+            # (litellm_params.model) lo si scopre solo DOPO la selezione del
+            # router: qui si conserva la richiesta GREZZA nel metadata e la
+            # normalizzazione avviene per-hop in
+            # async_pre_call_deployment_hook (retry e fallback compresi).
+            md = data.get("metadata")
+            if not isinstance(md, dict):
+                md = {}
+                data["metadata"] = md
+            if eff is not None and str(eff).strip():
+                md["rclamp_effort"] = str(eff).strip().lower()
+            if hdr_eff is not None:
+                print(f"[reasoning_clamp] {model}: reasoning_effort "
+                      f"header={hdr_eff} -> normalizzato per-deployment",
+                      flush=True)
+        else:
+            if model.startswith("groq/"):
+                native = model[len("groq/"):]
+                # solo i modelli reasoning (openai/gpt-oss-*, qwen/*)
+                # accettano reasoning_effort: per gli altri il vocabolario e'
+                # VUOTO -> qualunque valore viene rimosso (400 secco)
+                supported = (_efforts_for(model)
+                             if any(native.startswith(p)
+                                    for p in GROQ_REASONING) else ())
+            elif model.startswith("gemini/") or model.startswith("models/"):
+                # verificato 2026-12-06: high/medium/low/minimal/none (xhigh
+                # e max sono 400 secco) -> xhigh/max scendono a "high"
+                supported = _efforts_for(model)
+                if supported is None:
+                    supported = ("high", "medium", "low", "minimal", "none")
+            elif model.startswith("synthetic/"):
+                # lista dal listing (reasoning_parameters.efforts); modello
+                # sconosciuto (listing non ancora letto) -> None = passa
+                # inalterato, vale il default del modello
+                supported = _efforts_for(model)
+            elif model.startswith("cloudflare/"):
+                # Workers AI valida PER-MODELLO e risponde 400 secco: senza
+                # lista pubblicata (supported_efforts -> _DYN_EFFORTS) il
+                # parametro NON parte (vale il default Cloudflare)
+                supported = _efforts_for(model) or ()
             else:
-                # modelli Groq non-reasoning: qualunque valore e' un 400
-                eff = None
-            if eff:
-                data["reasoning_effort"] = eff
-            else:
-                data.pop("reasoning_effort", None)
-        elif model.startswith("gemini/") or model.startswith("models/"):
-            if eff in ("xhigh", "max"):
-                eff = "medium"
-            if not eff:
-                eff = "medium"
-            data["reasoning_effort"] = eff
-        elif model.startswith("synthetic/"):
-            # Direttiva utente 2026-12-04 (supera quella del 2026-11-14):
-            # "medium" di default SOLO dove il modello lo supporta, altrimenti
-            # niente parametro (vale il default del modello). La lista arriva
-            # dal listing (reasoning_parameters.efforts) con fallback statico;
-            # se il modello e' SCONOSCIUTO (nomic/nemotron, o listing non
-            # ancora letto) non si inietta nulla. Il default sta QUI e non in
-            # litellm_params perche' i default di litellm_params vengono uniti
-            # DOPO l'hook: uno statico avrebbe sovrascritto questo clamp e
-            # mandato il valore anche a syn:large:text / syn:large:vision che
-            # non lo elencano (e sulla rotta /v1/messages faceva 400).
-            supported = _efforts_for(model)
-            if supported is None:
-                # sconosciuto: nessun default nostro, vale quello del modello
-                if not eff:
-                    data.pop("reasoning_effort", None)
-            else:
-                eff = _pick_effort(eff, supported)
-                if eff:
-                    data["reasoning_effort"] = eff
-                else:
-                    data.pop("reasoning_effort", None)
-        elif model.startswith("cloudflare/"):
-            # Workers AI valida reasoning_effort PER-MODELLO e risponde 400
-            # secco (nessun default silenzioso come Groq/Gemini): il
-            # parametro si manda SOLO se il listing dichiara la lista
-            # (supported_efforts -> _DYN_EFFORTS via _fetch_pattern_models) e
-            # il valore e' tra quelli. Verificato 2026-11-18: qwen3.8-27b
-            # accetta xhigh/medium/low e RIFIUTA high; gpt-oss-120b accetta
-            # high/medium/low e RIFIUTA xhigh; glm-4.7-flash (lista NON
-            # pubblicata) accetta low/medium/high e RIFIUTA none/max/xhigh.
-            # Senza lista pubblica il parametro viene RIMOSSO (vale il
-            # default Cloudflare, default_enabled:true): un default nostro
-            # sarebbe una scommessa, e la direttiva utente 2026-11-14 dice
-            # "default SOLO dove il modello lo supporta".
-            supported = _efforts_for(model)
-            if supported is None:
-                data.pop("reasoning_effort", None)
-            else:
-                eff = _pick_effort(eff, supported)
-                if eff and eff in supported:
-                    data["reasoning_effort"] = eff
-                else:
-                    data.pop("reasoning_effort", None)
+                # openrouter/*, ollama-cloud/*, modelli locali, prefissi
+                # futuri: vocabolario non dichiarato -> il valore passa
+                # INALTERATO (openrouter documenta max/xhigh/high/medium/
+                # low/minimal/none e non fallisce sui valori sconosciuti)
+                supported = None
+            val, action = _normalize_effort(eff, supported)
+            if val:
+                data["reasoning_effort"] = val
+            if hdr_eff is not None or action not in ("keep", "omit", "pass"):
+                src = "header" if hdr_eff is not None else "body"
+                shown = "-" if eff is None else str(eff).strip()
+                print(f"[reasoning_clamp] {model}: reasoning_effort {src}="
+                      f"{shown} -> {action}{' ' + val if val else ''}",
+                      flush=True)
         # --- clamp max_tokens sul contesto del modello di QUESTO tentativo ---
         self._clamp_output(data, model)
         return data
@@ -4623,6 +4826,39 @@ class ReasoningClamp(CustomLogger):
     def pre_call_hook(self, user_api_key_dict, cache, data, call_type):
         # sync: policy + clamp, nessuna rete (la cascata richiede await)
         return self._apply(data)
+
+    async def async_pre_call_deployment_hook(self, kwargs, call_type=None):
+        """reasoning_effort sul modello CONCRETO dell'hop (retry e fallback).
+
+        Per i gruppi (hybrid-model, hybrid-small-model) il pre_call_hook vede
+        solo il nome PUBBLICO: qui il router ha gia' scelto il deployment e
+        ``kwargs["model"]`` e' il suo litellm_params.model (es.
+        "openai/syn:large:text"). Stessa normalizzazione del pre_call_hook,
+        ma sul vocabolario del membro vero: xhigh/max -> massimo valido di
+        QUEL provider, token sconosciuto -> parametro rimosso, idempotente.
+        Senza alcun valore richiesto non tocca nulla (vale il default del
+        modello). Per le richieste non-gruppo e' un secondo passaggio sullo
+        stesso valore: "keep" e nessuna modifica.
+        """
+        if not isinstance(kwargs, dict):
+            return None
+        req = kwargs.get("reasoning_effort")
+        if req is None:
+            req = _meta_effort(kwargs)
+        if not req:
+            return None
+        concrete = str(kwargs.get("model") or "")
+        supported = _efforts_for_concrete(concrete, kwargs.get("api_base"))
+        val, action = _normalize_effort(req, supported)
+        if val:
+            kwargs["reasoning_effort"] = val
+        else:
+            kwargs.pop("reasoning_effort", None)
+        if action not in ("keep", "pass"):
+            print(f"[reasoning_clamp] {concrete}: reasoning_effort "
+                  f"{str(req).strip()} -> {action}"
+                  f"{' ' + val if val else ''}", flush=True)
+        return kwargs
 
     async def async_post_call_failure_hook(
         self, request_data, original_exception, user_api_key_dict,

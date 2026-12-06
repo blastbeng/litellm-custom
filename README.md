@@ -142,9 +142,12 @@ generic gateway:
 - **`reasoning_effort` is validated per model and the 400 is hard.**
   `gpt-oss-120b` rejects `xhigh`, `qwen3.8-27b` rejects `high`, models without
   `supported_efforts` still accept a varying set. `reasoning_clamp` therefore
-  sends the parameter **only** when the listing exposes `supported_efforts`
-  and the value is in it, otherwise removes it and lets the Cloudflare default
-  apply; no static `reasoning_effort` is set in `litellm_params`.
+  sends the parameter **only** when the listing exposes `supported_efforts`,
+  after normalizing the requested value to it (`xhigh`/`max` → the model's top
+  valid value); without a published list the parameter is removed and the
+  Cloudflare default applies. No static `reasoning_effort` is set in
+  `litellm_params`, and none is sent unless the client or the
+  `x-litellm-reasoning-effort` header asks for it.
 - **Cache.** Last-good listing is written *after* the mapping (ids already in
   public form) and served with `X-Models-Cache: stale` when Cloudflare is
   unreachable (`MODELS_CACHE=0` disables).
@@ -483,9 +486,10 @@ own ids/cooldowns and `hybrid-model-pool` is untouched.
   `small-model` (98304), so both member limits were lowered to match; the
   `/v1/models` registration publishes the same input and the honest member
   output ceiling (65536).
-* `reasoning_effort`: same clamp as hybrid-model (`xhigh`/`max` removed so the
-  member default applies) — the group mixes vocabularies, so no single value
-  is safe for every member.
+* `reasoning_effort`: no default is injected; a client/header value is
+  normalized per member — the group mixes vocabularies, so no single value is
+  safe for every member, and `async_pre_call_deployment_hook` translates it on
+  the concrete member of each hop (`xhigh`/`max` → that member's maximum).
 * Compaction chain: `small-model` then `synthetic/syn:small:text`
   (`COMPACTOR_OVERRIDE`), same as hybrid-model.
 * Cooldowns: inherited from the member entries (`allowed_fails_policy`,
@@ -493,23 +497,52 @@ own ids/cooldowns and `hybrid-model-pool` is untouched.
 
 ## `reasoning_effort` handling
 
-Rule (2026-12-04): default `medium` for every model that supports it; when the
-model does not list it, the parameter is **not sent** and the model default
-applies (medium). `xhigh`/`high` are no longer injected by default.
+Rule (2026-12-06, supersedes 2026-12-04 / 2026-11-14): **nothing is injected
+by default**. If the client sends no `reasoning_effort` and no header asks for
+one, the parameter is **not sent** and the **model's own default** applies
+(whatever the provider picked, `medium` or not).
 
-| Provider | Default | Notes |
+Per-request override — the **header wins over the body**:
+
+```bash
+curl ... -H "x-litellm-reasoning-effort: high"     # alias: x-reasoning-effort
+```
+
+The special values `default|auto|model|omit|unset` force **omission**, i.e.
+they go back to the model default (useful to cancel a `medium` sent by the
+client). The headers are plain headers: they are not forwarded upstream
+(`forward_client_headers_to_llm_api` is off) and litellm keeps them in
+`proxy_server_request["headers"]` because they are not in the secret list.
+
+Normalization is automatic and **idempotent** (`_normalize_effort`): a value
+already in the model vocabulary is kept; `xhigh`/`max` become that model's
+**maximum valid** effort; any other value becomes the highest supported value
+not above the request (below the floor → the floor); an unknown token is
+**dropped** when the vocabulary is authoritative, passed unchanged when the
+provider declares none. So a client can always ask `xhigh`: OpenRouter passes
+it through, Gemini and Groq receive their `high`.
+
+| Provider | Vocabulary | Notes |
 |---|---|---|
-| `synthetic/*` | `medium` **only if the model supports it** (callback) | supported values come from the live listing (`reasoning_parameters.efforts`, `_DYN_EFFORTS`) with the static `EFFORTS_BY_MODEL` fallback. If `medium` is not listed the parameter is **not sent**. Unknown models get no parameter. Clients asking `xhigh`/`max` receive `medium` when supported, otherwise nothing. Example: `syn:small:text` gets `medium`; `syn:large:text` and `syn:large:vision` do not list `medium` and get nothing; `nomic-embed-text` gets nothing |
-| `openrouter/*`, `ollama-cloud/*` | `medium` (in config) | accepted by the endpoint (heterogeneous pools: not validable per-model) |
-| `gemini/*` | `medium` (callback) | `xhigh` not valid on Gemini; `none/minimal/low/high` respected; `xhigh/max` → clamped to `medium` |
-| `groq/*` | `medium` (callback) | only for reasoning models (`openai/gpt-oss-*`, `qwen/*`); for the others (`allam-2-7b`, whisper, ...) the parameter is **removed** (they would 400) |
-| `cloudflare/*` | per-model (callback), no static default | Workers AI validates **per model** and the 400 is hard (`gpt-oss-120b` rejects `xhigh`, `qwen3.8-27b` rejects `high`): sent **only** if the listing exposes `supported_efforts` and the value is in it, otherwise **removed** and the Cloudflare default applies |
+| `synthetic/*` | live listing (`reasoning_parameters.efforts` → `_DYN_EFFORTS`) with the static `EFFORTS_BY_MODEL` fallback | unknown model / listing not read yet → value passed unchanged |
+| `gemini/*`, `models/*` | `high/medium/low/minimal/none` (static; verified 2026-12-06: `xhigh`/`max` are a hard 400 upstream) | `xhigh`/`max` → `high` |
+| `groq/*` | `openai/gpt-oss-*`: `low/medium/high`; `qwen/*`: + `none/default` | any other Groq model (`allam-2-7b`, whisper, ...) → parameter **removed** (hard 400) |
+| `cloudflare/*` | per model, from the listing `supported_efforts` (cloudflare-gw synthesizes `reasoning_parameters.efforts`) | `xhigh`/`max` → the model's top valid value; **no published list** → parameter removed, Cloudflare default applies |
+| `openrouter/*`, `ollama-cloud/*` | not declared by the endpoint | value passed **unchanged** (OpenRouter documents `max/xhigh/high/medium/low/minimal/none`) |
+| `hybrid-model`, `hybrid-small-model` | resolved per member | the raw value travels in `metadata.rclamp_effort` and `async_pre_call_deployment_hook` normalizes it on the **concrete** `litellm_params.model` of every hop — retries and every fallback hop included |
+| everything else (local models, future prefixes) | not declared | value passed unchanged |
 
-Client-provided values win, except `xhigh`/`max` which are always reduced to
-`medium` (or dropped). The synthetic
-default **cannot** live in `litellm_params`: litellm merges those defaults
-*after* the callback hook, so a static value overrides the per-model clamp
-and makes `/v1/messages` fail (see below).
+Every decision that is not a plain pass-through is logged:
+
+```
+[reasoning_clamp] gemini/models/gemini-3-flash-preview: reasoning_effort header=max -> clamp-max high
+[reasoning_clamp] openai/syn:large:text: reasoning_effort xhigh -> clamp-max max
+```
+
+Defaults **cannot** live in `litellm_params`: litellm merges those *after*
+the callback hook, so a static value would override the normalization (and
+the old static `medium` on `openrouter/*` / `ollama-cloud/*` made
+`/v1/messages` fail); they were removed from `config.yaml`.
 
 ### `/v1/messages` (Anthropic route)
 
