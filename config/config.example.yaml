@@ -110,12 +110,12 @@ model_list:
       allowed_fails_policy: *hybrid_cooldown
       cooldown_time: 45
       id: local-small-backend
-      # 81920 = --ctx-size dello slot small-model dal 2026-12-06 (prima 98304
-      # nello stesso giorno; fino al 2026-12-05 era 196608 su ENTRAMBI i
-      # locali). Deve restare ALLINEATO a llama-swap: se small-model muore la
+      # 65536 = --ctx-size dello slot small-model dal 2026-12-06 (prima 81920
+      # e 98304 nello stesso giorno; fino al 2026-12-05 era 196608 su ENTRAMBI
+      # i locali). Deve restare ALLINEATO a llama-swap: se small-model muore la
       # cascata di reasoning_clamp resta senza operaio e va in 413. Output a
-      # 65536: il clamp riduce max_tokens per stare nella finestra da 81920.
-      max_input_tokens: 81920
+      # 65536: il clamp riduce max_tokens per stare nella finestra da 65536.
+      max_input_tokens: 65536
       max_output_tokens: 65536
       max_tokens: 65536
 
@@ -396,7 +396,7 @@ model_list:
   # non partiva) e costruisce le righe di un gruppo rinominando i deployment
   # membri col nome del gruppo: ogni gruppo possiede i propri. Questi due
   # puntano allo STESSO upstream dei gemelli synthetic/syn:small:text|vision.
-  # Ribassato a 81920 il 2026-12-06 (contesto del gruppo piccolo = il hop
+  # Ribassato a 65536 il 2026-12-06 (contesto del gruppo piccolo = il hop
   # small-model), come nel config.yaml principale.
   - model_name: hybrid-small/syn:small:text
     litellm_params:
@@ -408,11 +408,11 @@ model_list:
       supports_vision: false
       allowed_fails_policy: *hybrid_cooldown
       cooldown_time: 45
-      max_input_tokens: 81920
+      max_input_tokens: 65536
       max_output_tokens: 65536
       max_tokens: 65536
 
-  # Ribassato a 81920 il 2026-12-06 come il membro testo (contesto del gruppo
+  # Ribassato a 65536 il 2026-12-06 come il membro testo (contesto del gruppo
   # piccolo = il hop small-model).
   - model_name: hybrid-small/syn:small:vision
     litellm_params:
@@ -424,7 +424,7 @@ model_list:
       supports_vision: true
       allowed_fails_policy: *hybrid_cooldown
       cooldown_time: 45
-      max_input_tokens: 81920
+      max_input_tokens: 65536
       max_output_tokens: 65536
       max_tokens: 65536
 
@@ -934,7 +934,7 @@ router_settings:
     # (HYBRID_SMALL_TEXT/VISION/CHAIN in reasoning_clamp). small-model NON e'
     # un membro: cosi' least-busy non serve richieste concorrenti con il locale
     # al posto del primario e un suo fallimento non si ri-tenta da solo.
-    # Contesto del gruppo PINNATO a 81920 (decisione utente 2026-12-06): il
+    # Contesto del gruppo PINNATO a 65536 (decisione utente 2026-12-06): il
     # link piu' piccolo del percorso e' il primo hop small-model.
       - group_name: hybrid-small-model-pool
         models:

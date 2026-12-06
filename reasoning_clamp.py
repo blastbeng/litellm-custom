@@ -386,7 +386,7 @@ def _upstream_notice(text):
 # il gemello LOCALE su llama-swap (small-model), poi il cloud GRATIS.
 #   1) small-model (llama-swap sul PC 192.168.1.29, via llama-gate -> 503 in
 #      ~2s col PC spento; una richiesta alla volta, quindi regge quando il
-#      cloud e' a quota/429. Contesto reale 81920 (ex 98304 fino al
+#      cloud e' a quota/429. Contesto reale 65536 (ex 81920/98304 il
 #      2026-12-06, 196608 fino al 2026-12-05): un prompt che lo supera
 #      puo' 400 qui, la catena prosegue - hop sprecato, non fatale)
 #   2) openrouter/free (cloud, GRATIS: meta-router che sceglie da solo il
@@ -452,27 +452,27 @@ CONTEXT_BY_PREFIX = (
     # (syn:small:text). Duplicato in PINNED_CONTEXT (unica fonte usata da
     # _window_for, che consulta questo valore solo come ultima spiaggia).
     ("hybrid-model", 196608),
-    # GRUPPO hybrid-small-model: 81920 dal 2026-12-06 (decisione utente): il
+    # GRUPPO hybrid-small-model: 65536 dal 2026-12-06 (decisione utente): il
     # contesto promesso non puo' superare il link piu' piccolo del percorso,
     # cioe' il hop locale small-model (sotto i membri da 196608/262144 ci
     # passano TUTTE le richieste del gruppo). Serve l'entry ESATTA perche' il
     # match a prefisso "hybrid-model" qui sopra NON cattura
     # "hybrid-small-model". Duplicato in PINNED_CONTEXT, che _window_for
     # consulta per primo.
-    ("hybrid-small-model", 81920),
+    ("hybrid-small-model", 65536),
     # Membri del gruppo piccolo (deployment dedicati: stessi upstream dei
     # gemelli synthetic/syn:small:* ma nome diverso, vedi config.yaml).
-    # Ribassati a 81920 il 2026-12-06 (ALLINEATI a config): il contesto del
+    # Ribassati a 65536 il 2026-12-06 (ALLINEATI a config): il contesto del
     # gruppo e' il link piu' piccolo del percorso, il hop small-model. I
     # gemelli DIRECT (sotto, nel block synthetic) restano ai contesti REALI.
-    ("hybrid-small/syn:small:text", 81920),
-    ("hybrid-small/syn:small:vision", 81920),
+    ("hybrid-small/syn:small:text", 65536),
+    ("hybrid-small/syn:small:vision", 65536),
     # locali, ALLINEATI a /home/blast/.config/llama-swap/config.yaml su
     # 192.168.1.29. local-model: 196608 dal 2026-11-23 (Strata, RX 7800 XT:
     # --context 196608 --kv k8v4 --vram-reserve-mib 2048; 262144 fino al
     # 2026-11-22, 229376 fino al 2026-11-23). small-model (llama-server,
-    # RTX 3060 12GB): 81920 dal 2026-12-06 (prima 98304 nello stesso giorno;
-    # Q5_K_M + mmproj-f16 + draft DFlash, --cache-type-k/v q8_0, -ngl all,
+    # RTX 3060 12GB): 65536 dal 2026-12-06 (prima 81920 e 98304 nello stesso
+    # giorno; Q5_K_M + mmproj-f16 + draft DFlash, --cache-type-k/v q8_0, -ngl all,
     # --fit off; era 196608 con q4_0 dal 2026-11-23 al 2026-12-05). MISURATO 2026-11-20: 262144 NON
     # carica (CUDA OOM nel warm-up di load), 245760 lascia 1148 MiB.
     # I due locali ORA NON sono piu' lo stesso numero: il MINIMO del gruppo
@@ -488,7 +488,7 @@ CONTEXT_BY_PREFIX = (
     # (est 148443 < 524288, _DYN_CTX vuoto al momento dell'incidente): la
     # tabella statica ora e' vera per-modello e non dipende dal daemon.
     ("local-model", 196608),
-    ("small-model", 81920),
+    ("small-model", 65536),
     # 142 (cheap stack): STESSO modello sul 142, ma llama-server gira con
     # "--ctx-size 4096 --parallel 1" -> 4096 token reali per richiesta.
     # Va PRIMA del prefisso "embedding-model": _context_for fa due passate
@@ -697,20 +697,20 @@ HYBRID_SPLIT_WEIGHTS = {"synthetic/syn:large:text": 0.6,
 # produrrebbe max_tokens che i membri cloud rifiutano.
 # hybrid-model: 196608 = MINIMO tra i membri (syn:small:text), ORA di nuovo
 # il vero tetto del gruppo: small-model ne esce il 2026-12-06 (richiesta
-# utente). hybrid-small-model: 81920 dal 2026-12-06 (decisione utente): i
+# utente). hybrid-small-model: 65536 dal 2026-12-06 (decisione utente): i
 # membri ammetterebbero 196608/262144, ma OGNI richiesta del gruppo passa dal
-# hop locale small-model (81920) quando il membro fallisce, e la compattazione
+# hop locale small-model (65536) quando il membro fallisce, e la compattazione
 # del gruppo usa lui per primo (COMPACTOR_OVERRIDE): il contesto promesso non
 # puo' superare il link piu' piccolo del percorso.
 # small-model e' PINNATO anche come modello singolo: il listing di llama-gate
-# puo' riportare ancora il vecchio 98304 finche' il motore non viene
-# riavviato a 81920, e _window_for preferisce il contesto dinamico. Il tetto
-# dichiarato (config + CONTEXT_BY_PREFIX) deve valere SUBITO, non dopo il TTL
-# del refresher: un prompt sopra 81920 non deve essere dimensionato sul valore
-# vecchio.
+# puo' riportare ancora il vecchio valore (81920/98304) finche' il motore non
+# viene riavviato a 65536, e _window_for preferisce il contesto dinamico. Il
+# tetto dichiarato (config + CONTEXT_BY_PREFIX) deve valere SUBITO, non dopo il
+# TTL del refresher: un prompt sopra 65536 non deve essere dimensionato sul
+# valore vecchio.
 PINNED_CONTEXT = {HYBRID_PUBLIC: 196608, HYBRID_GROUP: 196608,
-                  HYBRID_SMALL_PUBLIC: 81920, HYBRID_SMALL_GROUP: 81920,
-                  "small-model": 81920}
+                  HYBRID_SMALL_PUBLIC: 65536, HYBRID_SMALL_GROUP: 65536,
+                  "small-model": 65536}
 # Riserve di ULTIMA RISORSA (free): le wildcard NON possono essere membri di
 # un routing_group - il pattern verrebbe scelto alla lettera e all'upstream
 # arriverebbe model="*" (400, misurato). Si espandono per-request dai listing
@@ -785,13 +785,13 @@ def _register_hybrid_listing():
             "supports_response_schema": True,
             "supports_reasoning": True,
         }
-        # hybrid-small-model: contesto PINNATO a 81920 (PINNED_CONTEXT: il
+        # hybrid-small-model: contesto PINNATO a 65536 (PINNED_CONTEXT: il
         # link piu' piccolo del percorso e' il hop small-model, decisione
         # utente 2026-12-06); output a 65536 perche' E' il tetto dei suoi
         # membri (syn:small:text e syn:small:vision dichiarano entrambi
         # 65536): qui non c'e' nessun membro da 131072 come in hybrid-model,
         # quindi pubblicare 131072 significherebbe promettere di piu'.
-        _caps_small = dict(_caps, max_input_tokens=81920,
+        _caps_small = dict(_caps, max_input_tokens=65536,
                            max_output_tokens=65536, max_tokens=65536)
         _litellm.register_model({
             HYBRID_PUBLIC: dict(_caps),
@@ -2155,7 +2155,7 @@ def _expand_wildcards(names):
 MAP_OUTPUT_TOKENS = 4096
 BRIEF_RETRY_TOKENS = 8192
 MAP_CHUNK_INPUT_TOKENS = 90000  # + output < contesto dei piu' piccoli
-# (il locale small-model: 81920 dal 2026-12-06; cloud floor 131072)
+# (il locale small-model: 65536 dal 2026-12-06; cloud floor 131072)
 MAP_MAX_CHUNKS = 8
 # Timeout di UNA chiamata di riassunto. Con i chunk larghi di un compattatore
 # LOCALE (fino a COMPACTOR_INPUT_TOKENS) il prefill da solo costa: misurato
@@ -2178,10 +2178,10 @@ MAP_ORIGIN = "context_map_reduce"
 #   server_context_impl::load_model -> il warm-up decodifica l'intero
 #   contesto), 245760 carica con 1148 MiB liberi. Dal 2026-11-23 al
 #   2026-12-05 il --ctx-size era 196608 su ENTRAMBI i locali; dal
-#   2026-12-06 small-model e' 81920 sul motore (prima 98304 nello stesso
-#   giorno; Q5_K_M + mmproj-f16 + draft DFlash, KV q8_0) e il tetto qui
-#   sotto segue.
-#   Prefill: 1178 tok/s su codice denso -> 82k tok in ~70-120 s.
+#   2026-12-06 small-model e' 65536 sul motore (prima 81920 e 98304 nello
+#   stesso giorno; Q5_K_M + mmproj-f16 + draft DFlash, KV q8_0) e il tetto
+#   qui sotto segue.
+#   Prefill: 1178 tok/s su codice denso -> 66k tok in ~55-100 s.
 #   local-model (RX 7800 XT 16GB, Strata, --vram-reserve-mib 2048): 262144
 #   reggeva (15.0 GiB usati) ma dal 2026-11-23 e' sceso a 196608 e ci resta.
 # Conseguenza del valore sbagliato: small-model moriva a OGNI richiesta
@@ -2204,18 +2204,18 @@ MAP_ORIGIN = "context_map_reduce"
 #     (MAP_TIMEOUT_S 420 s) con margine; il contesto del motore (196608,
 #     local-model) lascia ~33k token per output + template, e la richiesta
 #     FINALE (non il chunk) resta li'.
-#   - 2026-12-06, small-model: motore a 81920 -> tetto 65536 (16 x 4096):
+#   - 2026-12-06, small-model: motore a 65536 -> tetto 49152 (12 x 4096):
 #     un chunk pieno + sintesi (MAP_OUTPUT_TOKENS 4096, retry 8192) + template
 #     ci sta nei 16384 residui e il prefill resta nel budget. E' anche il
 #     nuovo tetto della MAP locale per questo modello.
 # Oltre: un chunk da 196k costa ~350 s di solo prefill e sfonda il budget di
 # livello (WORKER_TIME_BUDGET_S) al primo chunk -> riassunti parziali.
 COMPACTOR_INPUT_TOKENS = {
-    # 2026-12-06: small-model ha il contesto del motore a 81920 (KV q8_0):
-    # il tetto scende a 65536 (16 x 4096), cosi' un chunk pieno + sintesi
+    # 2026-12-06: small-model ha il contesto del motore a 65536 (KV q8_0):
+    # il tetto scende a 49152 (12 x 4096), cosi' un chunk pieno + sintesi
     # (MAP_OUTPUT_TOKENS 4096, retry 8192) + template resta DENTRO la finestra
     # con ~16k token di margine.
-    "small-model": 65536,
+    "small-model": 49152,
     # local-model: motore a 196608, il tetto storico sta ancora dentro.
     "local-model": 163840,
 }
