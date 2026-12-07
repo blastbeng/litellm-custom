@@ -53,12 +53,12 @@ self.fallbacks)):
   dell'upstream arriva al client.
   SUPERATA IN PARTE il 2026-11-24 (richiesta utente: "we use just small-model
   from llama-swap"): small-model torna a essere il gradino LOCALE di
-  syn:small:text/vision (SYN_SMALL_*_FALLBACKS) e il primo hop di
-  hybrid-small (HYBRID_SMALL_CHAIN), al posto del vecchio gemello servito
-  dall'Ollama locale, rimosso da tutto lo stack. Il 2026-12-06 (richiesta
-  utente) esce invece definitivamente da hybrid-model: non e' ne' membro
-  ne' gradino della catena. Le richieste DIRETTE a small-model restano senza
-  fallback (fallbacks=[]).
+  syn:small:text/vision (SYN_SMALL_*_FALLBACKS) e secondo hop di
+  hybrid-small (HYBRID_SMALL_CHAIN_TEXT/VISION), al posto del vecchio
+  gemello servito dall'Ollama locale, rimosso da tutto lo stack.
+  Il 2026-12-06 (richiesta utente) esce invece definitivamente da
+  hybrid-model: non e' ne' membro ne' gradino della catena. Le richieste
+  DIRETTE a small-model restano senza fallback (fallbacks=[]).
 
   REGOLA (richiesta utente 2026-10-28): le chiamate INTERNE della cascata
   (B/T/T2/E, riconosciute dal metadata interno) girano con fallbacks=[] -
@@ -669,16 +669,28 @@ HYBRID_SMALL_VISION = ("hybrid-small/syn:small:vision",)
 # litellm espande la listing agli alias e il nome pubblico sparirebbe (vedi la
 # nota in async_filter_listed_models).
 INTERNAL_LISTING_HIDDEN = frozenset(HYBRID_SMALL_TEXT + HYBRID_SMALL_VISION)
-# Catena di hybrid-small-model (richiesta utente 2026-12-07). Il primo hop e'
-# il GEMELLO VISION del membro: su una richiesta di testo il membro e'
-# syn:small:text, e se il modello cloud rifiuta il contenuto (o e' a quota) il
-# primo ritentativo e' l'altro modello dello stesso provider, che ha un
-# deployment/cooldown PROPRIO (synthetic/syn:small:vision, non il deployment
-# interno del gruppo). Poi il locale small-model, poi le riserve free
-# (HYBRID_RESERVE_POOLS), poi la coda costosa HYBRID_SMALL_TAIL.
-# I gradini che non dichiarano il media della richiesta vengono scartati da
-# _can_take: su un'immagine syn:small:text e syn:large:text non partono mai.
-HYBRID_SMALL_CHAIN = (SYN_SMALL_VISION, "small-model")
+# Catena di hybrid-small-model (richiesta utente 2026-12-07):
+#   membro (hybrid-small/syn:small:text|vision, scelto per CAPACITA' da
+#   async_filter_deployments) > syn:small:vision (RETRY, su errore o media
+#   non capita) > small-model (locale, supports_vision: true) > riserve free
+#   (HYBRID_RESERVE_POOLS) > syn:large:text > syn:large:vision
+#   (HYBRID_SMALL_TAIL)
+# Il primo hop della catena e' il RETRY sul gemello VISION (richiesta utente
+# 2026-12-07): il membro scelto dal router ha gia' provato la sua variante
+# (hybrid-small/syn:small:text sul testo, hybrid-small/syn:small:vision
+# sull'immagine), quindi ripetere lo STESSO modello non aggiungerebbe nulla -
+# syn:small:vision e' l'UNICO altro deployment piccolo (upstream diverso,
+# cooldown PROPRIO) e serve ANCHE il testo. Su una richiesta di testo e' la
+# rete che salva il caso in cui il classificatore dei media abbia mancato
+# l'allegato: un text-only risponderebbe 400, il vision lo legge.
+# Poi il locale small-model, che dichiara supports_vision: true e serve anche
+# l'immagine. I gradini che non dichiarano il media della richiesta vengono
+# scartati da _can_take: e' li' che un gradino text-only esce da una richiesta
+# con media (syn:small:text e' supports_vision: false, quindi non entra mai su
+# un'immagine). Le due costanti restano separate: il giorno in cui le catene
+# tornano asimmetriche la selezione e' gia' per capacita'.
+HYBRID_SMALL_CHAIN_TEXT = (SYN_SMALL_VISION, "small-model")
+HYBRID_SMALL_CHAIN_VISION = (SYN_SMALL_VISION, "small-model")
 # Coda di ULTIMA RISORSA, DOPO le riserve free: prima il grande di testo,
 # poi il grande VISION (il modello piu' caro dello stack: resta l'ultimo).
 HYBRID_SMALL_TAIL = (SYN_LARGE_TEXT, SYN_LARGE_VISION)
@@ -1354,6 +1366,40 @@ _DYN_MEDIA = {}
 # deployment di hybrid-model: si stampa solo quando CAMBIA, perche' l'hook
 # gira a ogni richiesta.
 _HYBRID_TIER_STATE = [None]
+# ultima combinazione (gruppo, media) per cui NESSUN membro dichiarava i media
+# della richiesta: il fail-open si logga una volta sola, non a ogni richiesta.
+_MEDIA_WARN_STATE = [set()]
+# ultima catena COMPOSTA loggata da _hybrid_chain (una riga sola quando
+# cambia): una catena vuota deve essere visibile nei log, non silenziosa.
+_CHAIN_LOG_STATE = [None]
+
+
+def _media_warn_once(model, media):
+    """Log UNA volta per (modello, media) quando nessun membro li dichiara."""
+    key = (model, tuple(sorted(media)))
+    if key in _MEDIA_WARN_STATE[0]:
+        return
+    _MEDIA_WARN_STATE[0].add(key)
+    print(f"[reasoning_clamp] {model}: nessun membro dichiara "
+          f"{'/'.join(sorted(media))} -> selezione fail-open", flush=True)
+
+
+def _log_hybrid_chain(chain, media):
+    """Una riga quando la catena COMPOSTA cambia (mai per ogni richiesta).
+
+    Serve a vedere subito una catena vuota: l'incidente del 2026-12-07 (400
+    del membro + "No fallbacks are configured") non lasciava NESSUNA traccia
+    del perche' la catena fosse vuota."""
+    key = (tuple(chain), tuple(sorted(media)))
+    if key == _CHAIN_LOG_STATE[0]:
+        return
+    _CHAIN_LOG_STATE[0] = key
+    label = "+".join(sorted(media)) or "testo"
+    body = (" > ".join(chain) if chain else
+            "VUOTA (nessun gradino dichiara i media della richiesta)")
+    print(f"[reasoning_clamp] catena ({label}): {body}", flush=True)
+
+
 # NIENTE rotazione (_HYBRID_RR rimossa): least-busy sceglie il PRIMO indice
 # con conteggio minimo (litellm/router_strategy/least_busy.py); a carico zero
 # vince sempre il primo = syn:large:text. La rotazione distribuiva i pareggi
@@ -2696,6 +2742,50 @@ def _kind_of_mime(mime):
     return "file"       # application/pdf, octet-stream, text/*, ...
 
 
+def _is_document_mime(mime):
+    """True se `mime` e' un DOCUMENTO (testo/PDF/office), non un'immagine.
+
+    Distingue una parte immagine MAL ETICHETTATA - AiderDesk manda i PNG come
+    ``data:application/octet-stream`` - da un documento vero infilato in un
+    ``image_url`` (un PDF). La prima e' un'immagine da instradare su un
+    modello vision, il secondo va tradotto in testo (_inline_file_parts)."""
+    if not mime:
+        return False
+    return (mime in ("application/pdf", "application/x-pdf",
+                     "application/json", "application/xml",
+                     "application/yaml", "application/x-yaml",
+                     "application/rtf", "application/msword")
+            or mime.startswith("text/")
+            or mime.startswith("application/vnd.openxmlformats-")
+            or mime.startswith("application/vnd.oasis."))
+
+
+# magic bytes -> MIME VERO. Il MIME dichiarato dal client non e' affidabile:
+# AiderDesk manda i PNG come application/octet-stream e i provider li
+# rifiutano con 400 "Image type application/octet-stream not supported".
+_IMAGE_MAGIC = (
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"GIF87a", "image/gif"),
+    (b"GIF89a", "image/gif"),
+    (b"II*\x00", "image/tiff"),
+    (b"MM\x00*", "image/tiff"),
+    (b"BM", "image/bmp"),
+)
+
+
+def _sniff_image_mime(raw):
+    """MIME VERO di un'immagine dai magic bytes ('' se non riconosciuta)."""
+    if not raw:
+        return ""
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp"
+    for magic, mime in _IMAGE_MAGIC:
+        if raw.startswith(magic):
+            return mime
+    return ""
+
+
 def _request_media(data):
     """KIND di media in `data`: sottoinsieme di {image, file, audio, video}.
 
@@ -2705,7 +2795,9 @@ def _request_media(data):
     Nessuna scansione del testo: solo chiavi e tipi, con un tetto di
     profondita' per non esplorare strutture patologiche. Il MIME dei data URL
     separa un'immagine da un PDF (un PDF dentro image_url NON e'
-    un'immagine: i modelli vision lo rifiutano)."""
+    un'immagine: i modelli vision lo rifiutano), ma un MIME NON-documento -
+    application/octet-stream compreso, cioe' il PNG mal etichettato di
+    AiderDesk - resta image: e' su un modello vision che va instradato."""
     kinds = set()
 
     def scan(obj, depth=0):
@@ -2713,18 +2805,31 @@ def _request_media(data):
             return
         if isinstance(obj, dict):
             t = obj.get("type")
-            if isinstance(t, str):
+            is_image_part = (isinstance(t, str)
+                             and t.strip().lower() in ("image_url",
+                                                       "input_image"))
+            if isinstance(t, str) and not is_image_part:
                 tl = t.strip().lower()
                 for kind, names in _MEDIA_TYPES.items():
                     if tl in names:
                         kinds.add(kind)
                         break
-            if obj.get("image_url") is not None \
+            if is_image_part \
+                    or obj.get("image_url") is not None \
                     or obj.get("input_image") is not None:
                 raw = obj.get("image_url")
                 if raw is None:
                     raw = obj.get("input_image")
-                kinds.add(_kind_of_mime(_data_url_mime(raw)) or "image")
+                # Una parte image_url/input_image e' un'IMMAGINE per
+                # costruzione: il MIME la declassa a "file" SOLO se e' un
+                # documento (PDF/testo/office). Un application/octet-stream
+                # NON e' un documento, e' un PNG mal etichettato (AiderDesk):
+                # resta image. Prima diventava ANCHE "file", e il kind file
+                # pretendeva supports_pdf_input - che nessun deployment
+                # dichiara - svuotando OGNI catena (400 del membro senza
+                # fallback, misurato 2026-12-07).
+                kinds.add("file" if _is_document_mime(
+                    _data_url_mime(raw)) else "image")
             for key in ("file_data", "file_url", "file_id"):
                 if obj.get(key) is not None:
                     kinds.add(_kind_of_mime(_data_url_mime(obj.get(key)))
@@ -2878,7 +2983,8 @@ def _text_from_bytes(raw, mime):
 
 
 def _file_part_payload(part):
-    """{raw, nome, mime, bytes} di una parte file/input_file/document.
+    """{raw, nome, mime, bytes} di una parte file/input_file/document o di una
+    parte image_url/input_image da NORMALIZZARE.
 
     raw=None quando il payload non e' decodificabile qui (file_id o file_url
     remoto: non scarichiamo nulla) o supera _FILE_BYTES_LIMIT: `bytes` dice
@@ -2893,6 +2999,18 @@ def _file_part_payload(part):
                 or part.get("media_type"))
     value = (inner.get("file_data") or inner.get("file_url")
              or inner.get("data"))
+    if value is None:
+        # parte immagine (chat `image_url`, Responses `input_image`): il
+        # payload e' la URL, data: o http(s).
+        img = part.get("image_url")
+        if isinstance(img, dict):
+            img = img.get("url")
+        if img is None:
+            img = part.get("input_image")
+            if isinstance(img, dict):
+                img = img.get("url") or img.get("image_url")
+        if isinstance(img, (str, dict)):
+            value = img
     if value is None and isinstance(source, dict):
         if source.get("url"):
             value = None
@@ -2919,6 +3037,40 @@ def _is_file_part(part):
         return False
     t = t.strip().lower()
     return t in ("file", "input_file", "document")
+
+
+def _is_broken_image_part(part):
+    """Parte immagine il cui MIME NON e' un'immagine.
+
+    E' il caso AiderDesk: ``image_url`` con ``data:application/octet-stream``
+    (o senza MIME) e, sulla rotta Anthropic, ``{"type":"image","source":
+    {"type":"base64","media_type":"application/octet-stream"}}``. Va
+    normalizzata PRIMA della catena: i magic bytes dicono il MIME vero,
+    l'upstream riceve un'immagine valida e _request_media la classifica
+    ``image`` invece di ``file``."""
+    if not isinstance(part, dict):
+        return False
+    t = str(part.get("type") or "").strip().lower()
+    if t == "image":
+        src = part.get("source")
+        if not isinstance(src, dict):
+            return False
+        if src.get("url") or str(src.get("type") or "").lower() == "url":
+            return False      # remota: la scarica il provider (o no)
+        return _kind_of_mime(
+            str(src.get("media_type") or "").strip().lower()) != "image"
+    if t not in ("image_url", "input_image"):
+        return False
+    url = part.get("image_url")
+    if isinstance(url, dict):
+        url = url.get("url")
+    if url is None:
+        url = part.get("input_image")
+        if isinstance(url, dict):
+            url = url.get("url") or url.get("image_url")
+    if not isinstance(url, str) or not url.startswith("data:"):
+        return False          # http(s): lo vede (o no) il provider
+    return _kind_of_mime(_data_url_mime(url)) != "image"
 
 
 def _is_agentic_request(data):
@@ -4988,7 +5140,13 @@ class ReasoningClamp(CustomLogger):
         anche text-only - e la catena non deve cercare un gradino che dichiari
         supports_pdf_input (nessuno lo dichiara). Va chiamata PRIMA di
         _request_media/_hybrid_chain: dopo la traduzione non c'e' piu' un
-        media "file" da soddisfare."""
+        media "file" da soddisfare.
+
+        Normalizza anche le parti IMMAGINE con data URL mal etichettata
+        (``image_url`` con ``data:application/octet-stream``, il caso
+        AiderDesk): il MIME viene riscritto dai magic bytes, cosi' l'upstream
+        riceve un formato che accetta e _request_media vede ``image`` e non
+        ``file``."""
         inlined = images = notes = 0
 
         def replace(part, text_type):
@@ -4999,14 +5157,28 @@ class ReasoningClamp(CustomLogger):
             raw = payload["raw"]
             size = payload["bytes"]
             size_txt = f"{size}" if isinstance(size, int) else "?"
+            # MIME VERO dai magic bytes: corregge l'etichetta
+            # application/octet-stream (AiderDesk) e ogni MIME sbagliato.
+            sniffed = _sniff_image_mime(raw) if raw is not None else ""
+            if sniffed:
+                mime = sniffed
             if raw is not None and mime.startswith("image/") \
                     and mime != "image/svg+xml":
                 # un'immagine travestita da file: parte immagine VERA, cosi'
                 # la vede un modello vision (e _request_media la classifica
                 # come image, non come file).
                 b64 = base64.b64encode(raw).decode("ascii")
-                url = f"data:{mime};base64,{b64}"
                 images += 1
+                src = part.get("source")
+                if str(part.get("type") or "").strip().lower() == "image" \
+                        and isinstance(src, dict):
+                    # rotta Anthropic: stessa forma, media_type corretto
+                    fixed = dict(src)
+                    fixed["type"] = "base64"
+                    fixed["media_type"] = mime
+                    fixed["data"] = b64
+                    return {"type": "image", "source": fixed}
+                url = f"data:{mime};base64,{b64}"
                 if text_type == "input_text":
                     return {"type": "input_image", "image_url": url}
                 return {"type": "image_url", "image_url": {"url": url}}
@@ -5032,8 +5204,11 @@ class ReasoningClamp(CustomLogger):
         def fix_parts(parts, text_type):
             out = []
             for part in parts:
-                out.append(replace(part, text_type) if _is_file_part(part)
-                           else part)
+                # file/document -> testo|immagine E immagine con data URL
+                # mal etichettata -> immagine col MIME vero (magic bytes).
+                out.append(replace(part, text_type)
+                           if _is_file_part(part)
+                           or _is_broken_image_part(part) else part)
             return out
 
         try:
@@ -5046,7 +5221,7 @@ class ReasoningClamp(CustomLogger):
                 for idx, item in enumerate(inputs):
                     if not isinstance(item, dict):
                         continue
-                    if _is_file_part(item):
+                    if _is_file_part(item) or _is_broken_image_part(item):
                         inputs[idx] = replace(item, "input_text")
                     elif isinstance(item.get("content"), list):
                         item["content"] = fix_parts(item["content"], "input_text")
@@ -5126,9 +5301,9 @@ class ReasoningClamp(CustomLogger):
         # modelli; small-model NON e' piu' il fallback universale di tutti i
         # modelli (regola del 2026-10-25, ancora valida per ogni ramo che non
         # sia elencato qui). Oggi small-model e' il gradino LOCALE di
-        # syn:small:text/vision (SYN_SMALL_*_FALLBACKS) e il primo hop di
-        # hybrid-small (HYBRID_SMALL_CHAIN). Il 2026-12-06 esce dal gruppo
-        # hybrid-model: non e' piu' ne' membro ne' gradino della sua catena.
+        # syn:small:text/vision (SYN_SMALL_*_FALLBACKS) e secondo hop di
+        # hybrid-small (HYBRID_SMALL_CHAIN_TEXT/VISION). Il 2026-12-06 esce
+        # dal gruppo hybrid-model: non e' piu' ne' membro ne' gradino.
         # Le richieste DIRETTE di small-model restano senza fallback, perche'
         # e' il ramo qui sotto che le governa.
         if self._internal(data):
@@ -5249,20 +5424,27 @@ class ReasoningClamp(CustomLogger):
                 self._estimate_prompt_tokens(data), _request_media(data))
         elif model in (HYBRID_SMALL_PUBLIC, HYBRID_SMALL_GROUP):
             # CATENA di hybrid-small-model (richiesta utente 2026-12-07):
-            #   membro (text|vision) > syn:small:vision > small-model >
-            #   riserve free > syn:large:text > syn:large:vision
-            # Il gemello vision e' il primo ritentativo (deployment e
-            # cooldown PROPRI, non il membro interno del gruppo: lo stesso
-            # upstream, un secondo tentativo vero); syn:large:text e
-            # syn:large:vision sono la coda DOPO le riserve free, il grande
-            # vision per ultimo perche' e' il modello piu' caro.
-            # Su una richiesta con media il gemello di testo e syn:large:text
-            # vengono scartati da _can_take: non li vedrebbero mai.
+            #   membro (hybrid-small/syn:small:text|vision, scelto per
+            #   capacita') > syn:small:vision > small-model > riserve
+            #   free > syn:large:text > syn:large:vision
+            # Il primo hop e' il RETRY sul gemello VISION: il membro ha gia'
+            # provato la sua variante, quindi l'unico tentativo che aggiunge
+            # qualcosa e' l'altro deployment piccolo (upstream e cooldown
+            # PROPRI), che serve ANCHE il testo ed e' la rete per un allegato
+            # che il classificatore dei media avesse mancato. Poi il locale
+            # small-model (supports_vision: true, serve anche l'immagine), le
+            # riserve free e infine la coda costosa, col grande vision per
+            # ultimo (e' il modello piu' caro dello stack).
+            # Su una richiesta con media i gradini che non DICHIARANO quel
+            # media escono in _can_take (syn:small:text e' supports_vision:
+            # false; syn:large:text dichiara supports_vision: true, quindi
+            # resta anche sulle immagini).
             media = _request_media(data)
-            tail = HYBRID_SMALL_TAIL if not media else (SYN_LARGE_VISION,)
+            order = (HYBRID_SMALL_CHAIN_VISION if "image" in media
+                     else HYBRID_SMALL_CHAIN_TEXT)
             data["fallbacks"] = self._hybrid_chain(
                 self._estimate_prompt_tokens(data), media,
-                order=HYBRID_SMALL_CHAIN, tail=tail)
+                order=order, tail=HYBRID_SMALL_TAIL)
         else:
             # TUTTI gli altri (groq/*, gemini/*, openrouter/*,
             # openrouter/free, ollama-cloud/*, cheap/auto e qualunque prefisso
@@ -5500,9 +5682,10 @@ class ReasoningClamp(CustomLogger):
         `order` = i gradini del gruppo PRIMA delle riserve free (default:
         HYBRID_CHAIN_TEXT/VISION, identici dal 2026-12-07 - il locale).
         `tail` = la coda DOPO le riserve free (default HYBRID_CHAIN_TAIL:
-        syn:large:vision). hybrid-small-model passa HYBRID_SMALL_CHAIN +
-        HYBRID_SMALL_TAIL: gemello vision, small-model, free, syn:large:text,
-        syn:large:vision (richiesta utente 2026-12-07).
+        syn:large:vision). hybrid-small-model passa HYBRID_SMALL_CHAIN_TEXT
+        oppure HYBRID_SMALL_CHAIN_VISION + HYBRID_SMALL_TAIL: retry sul
+        gemello vision (syn:small:vision, serve anche il testo), small-model,
+        free, syn:large:text, syn:large:vision (richiesta utente 2026-12-07).
 
         Un nome si scarta se: e' in quarantena o a quota esaurita (402 recente,
         _quota_out_name); non dichiara il media della richiesta; oppure il suo
@@ -5533,7 +5716,9 @@ class ReasoningClamp(CustomLogger):
         except Exception:
             # la catena non deve MAI rompere una richiesta: restano le riserve
             return self._hybrid_reserves(needed_tokens, media)
-        return (head + self._hybrid_reserves(needed_tokens, media) + last)
+        chain = head + self._hybrid_reserves(needed_tokens, media) + last
+        _log_hybrid_chain(chain, media)
+        return chain
 
     def _hybrid_reserves(self, needed_tokens, media):
         """Fino a HYBRID_RESERVE_MAX id CONCRETI di riserva free, per UNA
@@ -5702,15 +5887,28 @@ class ReasoningClamp(CustomLogger):
                                        .get("model") or "")]
             if alive:
                 deps = alive
-            wants_image = _request_has_image(
+            # CAPACITA': il membro deve DICHIARARE OGNI kind di media della
+            # richiesta (immagine, file, audio, video). Prima si guardava solo
+            # l'immagine (supports_vision is False): un file o un audio
+            # poteva finire su un membro text-only, che rispondeva 400. E con
+            # quel kind la catena restava VUOTA (_can_take pretende i supporti
+            # dichiarati, e supports_pdf_input non lo dichiara nessuno),
+            # quindi nessun ripiego: l'errore del membro arrivava al client
+            # (incidente AiderDesk 2026-12-07). Qui si sceglie il membro con
+            # l'elenco VERO dei media, non solo la vision.
+            media = _request_media(
                 messages if messages is not None else request_kwargs)
+            wants_image = "image" in media
             eligible = [
                 d for d in deps
-                if not (wants_image
-                        and (d.get("model_info") or {}).get(
-                            "supports_vision") is False)
+                if _can_take(str(d.get("model_name") or ""), media,
+                             d.get("model_info") or {})
             ]
             if not eligible:
+                # Nessun membro dichiara i media della richiesta: meglio un
+                # tentativo in piu' che una richiesta senza membri (fail-open
+                # come prima), ma lo si dice UNA volta per combinazione.
+                _media_warn_once(str(model or ""), media)
                 return deps
             by_name = {str(d.get("model_name") or ""): d for d in eligible}
 

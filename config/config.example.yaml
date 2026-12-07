@@ -940,10 +940,12 @@ router_settings:
     # sano: litellm_params.fallbacks per-request). gemini-flash-latest non e'
     # piu' un membro: rientra dal pool "gemini/".
     # Catena di ripiego del gruppo (solo se il membro scelto ha fallito):
-    #   testo -> local-model -> syn:small:text -> riserve free
-    #   vision -> syn:small:vision -> riserve free
-    # (HYBRID_CHAIN_TEXT / HYBRID_CHAIN_VISION in reasoning_clamp;
-    # small-model esce dal gruppo il 2026-12-06: non e' ne' membro ne' gradino)
+    #   membro (syn:large:text, solo se DICHIARA i media della richiesta)
+    #   -> local-model -> riserve free -> syn:large:vision
+    # (HYBRID_CHAIN_TEXT / HYBRID_CHAIN_VISION + HYBRID_CHAIN_TAIL in
+    # reasoning_clamp; small-model esce dal gruppo il 2026-12-06: non e' ne'
+    # membro ne' gradino). Ogni gradino passa da _can_take: chi non dichiara
+    # il media della richiesta non entra in catena.
       - group_name: hybrid-model-pool
         models:
           - synthetic/syn:large:text
@@ -958,16 +960,21 @@ router_settings:
     # ne' tra i membri ne' tra i gradini.
     #   testo  -> hybrid-small/syn:small:text
     #   vision -> hybrid-small/syn:small:vision
-    #   catena -> small-model -> riserve free (openrouter/free, ollama-cloud,
-    #             groq, gemini, cloudflare)
+    #   catena -> syn:small:vision (RETRY: il membro ha gia' provato la sua
+    #             variante; il vision serve anche il testo) ->
+    #             small-model -> riserve free (openrouter/free, ollama-cloud,
+    #             groq, gemini, cloudflare) -> syn:large:text ->
+    #             syn:large:vision
     # I due membri sono deployment PROPRI del gruppo (stesso upstream dei
     # gemelli synthetic/syn:small:*): litellm vieta un model_name in due
-    # routing_group.
-    # (HYBRID_SMALL_TEXT/VISION/CHAIN in reasoning_clamp). small-model NON e'
-    # un membro: cosi' least-busy non serve richieste concorrenti con il locale
-    # al posto del primario e un suo fallimento non si ri-tenta da solo.
+    # routing_group. Il primo gradino della catena e' l'ALTRO deployment
+    # piccolo (upstream e cooldown PROPRI).
+    # (HYBRID_SMALL_CHAIN_TEXT/VISION + HYBRID_SMALL_TAIL in reasoning_clamp).
+    # small-model NON e' un membro: cosi' least-busy non serve richieste
+    # concorrenti con il locale al posto del primario e un suo fallimento non
+    # si ri-tenta da solo.
     # Contesto del gruppo PINNATO a 65536 (decisione utente 2026-12-06): il
-    # link piu' piccolo del percorso e' il primo hop small-model.
+    # link piu' piccolo del percorso e' il hop small-model.
       - group_name: hybrid-small-model-pool
         models:
           - hybrid-small/syn:small:text

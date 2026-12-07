@@ -250,17 +250,24 @@ only — `syn:small:vision`, then `small-model` — and it left `hybrid-model`
 entirely on 2026-12-06 (no longer a member, no longer a chain step). When a
 chain is exhausted, the upstream error reaches the client unchanged.
 
+Chain **2026-12-07**: the first hop after the member is a **retry on the
+vision twin** (`syn:small:vision`) — the member already tried its own variant
+(`syn:small:text` on text, `syn:small:vision` on image), so repeating the same
+model would add nothing. `syn:small:vision` is the only other small
+deployment (different upstream, **own** cooldown) and serves text too: on a
+text request it is the net that saves a request whose attachment the media
+classifier missed (a text-only model would answer 400).
+
 Group chains since **2026-12-07** (user request), after the member chosen by
 the router, in order:
 
 * `hybrid-model`: `syn:large:text` (member) → `local-model` → free reserves →
   `syn:large:vision` (last resort, the most expensive model of the stack).
-* `hybrid-small-model`: text requests start on `syn:small:text` (member), image
-  requests on `syn:small:vision` (member) → `syn:small:vision` (retry on the
-  vision twin, its own deployment/cooldown) → `small-model` → free reserves →
-  `syn:large:text` → `syn:large:vision`. On a media request the text-only
-  steps (`syn:large:text`, and the text member) are dropped by the media
-  filter below, so the tail is just `syn:large:vision`.
+* `hybrid-small-model`: text requests start on `syn:small:text` (member) and
+  image requests on `syn:small:vision` (member) → `syn:small:vision` (retry)
+  → `small-model` → free reserves → `syn:large:text` → `syn:large:vision`. On
+  a media request every step that does not declare that media is dropped by
+  the filter below (so `syn:small:text` never enters an image request).
 
 `HYBRID_CHAIN_TEXT`/`HYBRID_CHAIN_VISION` both are `local-model` now (they
 differ only if the two chains diverge again); the expensive tail is
@@ -284,6 +291,18 @@ Since **2026-12-07** the chains are **media-aware**, and there are two layers:
    on a file/image is a guaranteed 400. `syn:large:vision` therefore
    **must** keep `supports_vision: true` in `config.yaml`, or the tail is
    dropped exactly when an image needs it.
+
+**Image parts are normalized before the call** (`_inline_file_parts`,
+pre-call hook, since 2026-12-07). AiderDesk sends an uploaded PNG as
+`image_url` with `data:application/octet-stream`; every upstream rejects it
+(`Image type application/octet-stream not supported`). The hook now sniffs the
+**magic bytes** (`png/jpeg/gif/webp/bmp/tiff`), rewrites the data-URL MIME and
+leaves a real image part for the vision models. A document inside an
+`image_url` (PDF/text) becomes text, a binary becomes an honest note. This
+also keeps `_request_media()` honest: an `image_url`/`input_image` part is
+`image` unless its MIME is a **document**, so `file` (which no deployment
+declares via `supports_pdf_input`) no longer sneaks into an image request and
+empties the chain.
 
 **Files are inlined before the call** (`_inline_file_parts`, pre-call hook).
 No upstream of this stack reads a `file`/`input_file`/`document` part —
@@ -521,13 +540,15 @@ would take more, but the group promises only what its full path — chain hop
 
 Flow (user request 2026-12-07): `hybrid-small/syn:small:text` (text) /
 `hybrid-small/syn:small:vision` (image) → **`syn:small:vision`** (retry on the
-vision twin — its own deployment and cooldown, so it is a real second attempt)
-→ **`small-model`** → free reserves (`openrouter/free`, `ollama-cloud`, `groq`,
-`gemini`, `cloudflare`, one healthy concrete id per pool, media-filtered) →
-**`syn:large:text`** → **`syn:large:vision`** (expensive tail, last). On an
-image request the text-only steps are dropped by the media filter, so the tail
-is `syn:large:vision` alone. `HYBRID_SMALL_CHAIN` is
-`(SYN_SMALL_VISION, "small-model")`, the tail is `HYBRID_SMALL_TAIL`.
+vision twin — its own deployment and cooldown, so it is a real second attempt,
+and it serves text as well) → **`small-model`** → free reserves
+(`openrouter/free`, `ollama-cloud`, `groq`, `gemini`, `cloudflare`, one healthy
+concrete id per pool, media-filtered) → **`syn:large:text`** →
+**`syn:large:vision`** (expensive tail, last). On an image request
+`syn:small:text` is dropped by the media filter (it declares
+`supports_vision: false`). `HYBRID_SMALL_CHAIN_TEXT` and
+`HYBRID_SMALL_CHAIN_VISION` are both `(SYN_SMALL_VISION, "small-model")`, the
+tail is `HYBRID_SMALL_TAIL`.
 
 **Why two extra deployments.** litellm 1.111 validates `routing_groups` at
 startup and refuses a `model_name` that appears in two groups (`routing_groups:
