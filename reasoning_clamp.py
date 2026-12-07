@@ -2651,6 +2651,11 @@ _MEDIA_INFO_KEYS = {
     "audio": "supports_audio_input",
     "video": "supports_video_input",
 }
+# Call type che INVIANO davvero la richiesta a un deployment sulla rotta
+# Responses: solo il POST /v1/responses (`aresponses`). Il GET di un id non
+# sceglie un modello e la variante websocket ha un frame con una forma sua:
+# non si toccano.
+_RESPONSES_BRIDGED_CALL_TYPES = frozenset({"aresponses"})
 # nomi di modalita' nei listing (OpenRouter architecture.input_modalities,
 # ecc.) -> kind. "pdf"/"document" sono FILE, non immagini.
 _MEDIA_MODALITIES = {
@@ -5344,12 +5349,47 @@ class ReasoningClamp(CustomLogger):
 
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
         data = self._apply(data)
+        data = self._bridge_responses_to_chat(data, call_type)
         # cascata SOLO nel percorso async: B ed E fanno chiamate LLM
         return await self._cascade(data)
 
     def pre_call_hook(self, user_api_key_dict, cache, data, call_type):
         # sync: policy + clamp, nessuna rete (la cascata richiede await)
-        return self._apply(data)
+        return self._bridge_responses_to_chat(self._apply(data), call_type)
+
+    def _bridge_responses_to_chat(self, data, call_type):
+        """Rotta /v1/responses -> bridge Chat Completions, a livello RICHIESTA.
+
+        MISURATO 2026-12-07 (litellm.aresponses contro synthetic, con e senza
+        ``model_info``): la rotta Responses NON legge ``model_info.mode`` - il
+        code path di ``litellm/responses/main.py`` risolve il provider config
+        OpenAI e chiama ``{api_base}/responses``, che nessun upstream di
+        questo stack serve:
+          - synthetic            -> 404 "API route not found:
+                                    '/openai/v1/responses'"
+          - gateway openai-compat (openrouter/groq/gemini/cloudflare/ollama)
+                                 -> la stessa 404, rimbalzata dal gw
+          - llm-router (cheap)   -> idem
+        Con ``model_info.mode: chat`` in config la 404 resta: era l'errore che
+        vedeva AiderDesk, e ogni hop della catena (membro, ripieghi, riserve
+        free) moriva con lo stesso 404, quindi la richiesta finiva sull'ultima
+        riserva free o falliva del tutto.
+
+        L'unico interruttore che questa rotta rispetta e'
+        ``use_chat_completions_api`` (verificato: stessa chiamata -> 200,
+        risposta servita da synthetic): il bridge Responses->Chat di litellm.
+        Si mette a livello di RICHIESTA perche' litellm riusa gli stessi kwargs
+        a ogni hop: un flag per-deployment lascerebbe una catena meticcia, con
+        membro bridged e riserve free in /responses (404 di nuovo).
+
+        Nessun upstream qui serve una /responses nativa utile: llama-server la
+        espone, ma accetta solo testo e immagini (nessun file), e il bridge la
+        copre lo stesso. Il flag e' letto SOLO dal path Responses: chat
+        completions e /v1/messages restano invariati.
+        """
+        if str(call_type or "").strip().lower() in _RESPONSES_BRIDGED_CALL_TYPES:
+            data["use_chat_completions_api"] = True
+        return data
 
     async def async_pre_call_deployment_hook(self, kwargs, call_type=None):
         """reasoning_effort sul modello CONCRETO dell'hop (retry e fallback).

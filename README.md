@@ -704,6 +704,28 @@ upstream here supports (verified: `syn:large:text`, `syn:small:text`,
 `GLM-5.3`, `groq/openai/gpt-oss-120b`, `openrouter/free`, `gemini/*` all 200,
 served by the requested model).
 
+### `/v1/responses` (Responses route)
+
+Same trap, different switch: this route **does not read `model_info.mode`**
+(measured 2026-12-07 with `litellm.aresponses`, with and without
+`model_info.mode: chat`). It resolves the OpenAI provider config and calls
+`{api_base}/responses`, which no upstream here serves: synthetic, the
+OpenAI-compatible `*-gw` gateways and llm-router all answer
+`API route not found: '/openai/v1/responses'`. Every hop of the chain died
+with that 404, so a `hybrid-model` / `hybrid-small-model` request from
+AiderDesk ended on the last free reserve or failed outright — the error
+reported on 2026-12-07.
+
+The only switch that route respects is `use_chat_completions_api` (verified:
+same call → 200, served by synthetic). `ReasoningClamp._bridge_responses_to_chat`
+sets it **per request** when `call_type == "aresponses"`: litellm reuses the
+same kwargs on every hop, so the member, the per-request chain and the free
+reserves all go through the Responses→Chat bridge (a per-deployment flag would
+leave a mixed chain, with the free hops back on `/responses`). Chat
+completions and `/v1/messages` are untouched: the flag is read only by the
+Responses path. `model_info.mode: chat` stays as the row pin for the other
+routes — it is not what makes `/v1/responses` work.
+
 ## Context clamp (`max_tokens`)
 
 The context limit is enforced **by the upstream, not by litellm**: on the local
