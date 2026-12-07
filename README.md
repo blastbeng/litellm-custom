@@ -265,6 +265,11 @@ is **not** part of any chat chain: it is an extra set of endpoints (user
 request 2026-11-25 explicitly rejected a `hybrid-model` hop: a 16384-token
 context and a slow CPU must not delay the cloud fallbacks). Since 2026-11-30
 the wildcard is gone and only the orchestrator is exposed (user request).
+Since **2026-12-07** (user request) the free-reserve chain that protected
+`cheap/auto` was **moved**, not duplicated, onto the public alias
+`hybrid-cheap-model`: the alias starts on the Pi and only on failure hops to
+the free cloud pools, while `cheap/auto` called directly is the **raw**
+endpoint with no fallback. See *Hybrid cheap model* below.
 
 - **`synthetic/*`** → **no fallback** (user request 2026-10-28: `local-model`
   removed from every `synthetic/*` chain, right after `small-model` on
@@ -306,11 +311,18 @@ the wildcard is gone and only the orchestrator is exposed (user request).
   also wired statically in `router_settings.fallbacks` because the Redis
   semantic cache embeds from an **internal** `aembedding()` call with no
   per-request kwargs: see *Semantic cache* below.
-- **`cheap/auto`** (Orange Pi orchestrator) → **no static fallback**: extra
-  endpoint, not a step of any chain. Since 2026-11-29 its *own* failing
-  requests hop to the dynamic free reserves (`_cheap_reserves`: one free name
-  per pool — `openrouter/free`, `ollama-cloud`, `groq`, `gemini`,
-  `cloudflare`) instead of surfacing the upstream 500.
+- **`hybrid-cheap-model`** (public alias → `cheap/auto`, user request
+  2026-12-07) → **`cheap/auto`** (Orange Pi orchestrator, 16384) → **free
+  reserves** (`_cheap_reserves`: one healthy free name per pool —
+  `openrouter/free`, `ollama-cloud`, `groq`, `gemini`, `cloudflare`). This is
+  the chain that until 2026-12-06 lived on the `cheap/` prefix (introduced
+  2026-11-29 after the Open WebUI incident: `cheap/auto` → llama-server 500
+  "Failed to parse tool call arguments as JSON" and four identical retries on
+  the Pi): a dead Pi or a llama-server 500 no longer reaches the client.
+- **`cheap/auto`** (Orange Pi orchestrator, called directly) → **no
+  fallback**: since 2026-12-07 it is the **raw** endpoint of the Pi (user
+  request) — the reserve chain moved to `hybrid-cheap-model` above, so a
+  failure surfaces to the client unchanged.
 - **`llama-swap/*` media models** (`img-*`, `vid-*`, `tts-*`, `music-*`) →
   **no fallback at all** (user request 2026-10-16). An image, a video, a
   speech sample or a music track cannot be produced by a chat model, so any
@@ -495,6 +507,35 @@ own ids/cooldowns and `hybrid-model-pool` is untouched.
   (`COMPACTOR_OVERRIDE`), same as hybrid-model.
 * Cooldowns: inherited from the member entries (`allowed_fails_policy`,
   45 s), unchanged.
+
+## Hybrid cheap model (`hybrid-cheap-model`)
+
+Public name of the cheap-stack chain (user request 2026-12-07). It is **not** a
+`routing_group`: it is a `model_group_alias` in `config.yaml` pointing at the
+`cheap/auto` deployment (Orange Pi orchestrator), so there is no duplicated
+deployment and no tier. litellm resolves the alias **in the router, after the
+pre-call hook**, so `reasoning_clamp` still sees the name the client sent and
+can give the two names different policies (verified on 1.113: the auth-time
+rewrite covers only key/team `router_settings`, not the global config alias).
+
+Flow: `hybrid-cheap-model` → `cheap/auto` (Orange Pi, 16384) → free reserves
+(`_cheap_reserves`: `openrouter/free`, `ollama-cloud`, `groq`, `gemini`,
+`cloudflare`, one healthy concrete id per pool, filtered by context and
+vision). No local step: if the Pi is down, the PC and `synthetic/*` are not
+"the cheap stack" and would compete with the machine already serving (rule
+2026-11-25). Embedding/media requests are excluded (a chat target would 400).
+
+* `config.yaml`: `model_group_alias: hybrid-cheap-model → cheap/auto` (needed
+  for the `/model/info` row; alias-to-self is rejected by litellm).
+* Context pinned to **16384** (`PINNED_CONTEXT`), the Pi orchestrator's real
+  window: without the pin the alias would fall back to `DEFAULT_CONTEXT`
+  (131072), i.e. 8× the real window, and the clamp would let oversized prompts
+  through. `/model/info` reports the target limits (16384/8192).
+* Entry-point guard: `hybrid-cheap-model` is in `ENTRYPOINT_NAMES`, so a
+  failure is never recorded as quota-out/quarantine on the **public** name
+  (that would hide it from the model listing while the Pi is only busy); the
+  concrete failing member is still tracked separately.
+* A call to `cheap/auto` directly returns `fallbacks: []` — the raw endpoint.
 
 ## `reasoning_effort` handling
 

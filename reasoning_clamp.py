@@ -103,20 +103,24 @@ self.fallbacks)):
   llama-swap aggiungera' in futuro senza toccare la config - mentre i
   modelli CHAT di llama-swap hanno nomi senza prefisso e restano nelle
   catene qui sopra. Vedi LLAMA_SWAP_MEDIA_PREFIX)
-- cheap/auto (Orange Pi 142) -> riserve free dinamiche (_cheap_reserves:
-  openrouter/free, ollama-cloud, groq, gemini, cloudflare, un nome per pool).
-  E' un endpoint AGGIUNTIVO, non un gradino delle catene altrui (richiesta
-  utente 2026-11-25), ma dal 2026-11-29 una sua richiesta che FALLISCE
-  ripiega sul cloud gratuito invece di riportare l'errore: incidente Open
-  WebUI del 29/11, `cheap/auto` -> 500 di llama-server ("Failed to parse tool
-  call arguments as JSON", history con un tool_call troncato) e 4 tentativi
-  identici sul 142 ("no fallback model group was found"). Nessun gradino
-  locale: se il 142 non risponde, PC e synthetic* non sono il cheap stack e
-  competerebbero con la macchina che sta gia' servendo. Restano fuori le
-  richieste senza `messages` (embedding/media): un target CHAT sarebbe 400.
-  Dal 2026-11-30 e' l'UNICO nome pubblico del 142 (richiesta utente): la
-  wildcard `cheap/*` e' stata rimossa da config, i modelli nativi di
-  llama-swap non sono piu' chiamabili da litellm.
+- hybrid-cheap-model (richiesta utente 2026-12-07) -> riserve free dinamiche
+  (_cheap_reserves: openrouter/free, ollama-cloud, groq, gemini, cloudflare,
+  un nome per pool). E' il nome PUBBLICO della catena del cheap stack: alias
+  di config verso il deployment cheap/auto (Orange Pi 142), quindi la prima
+  richiesta parte dal 142 e solo se lui fallisce si passa al cloud gratuito.
+  E' la catena che fino al 2026-12-06 stava su `cheap/`, SPOSTATA qui: la rete
+  era nata il 2026-11-29 dopo l'incidente Open WebUI (`cheap/auto` -> 500 di
+  llama-server "Failed to parse tool call arguments as JSON", history con un
+  tool_call troncato, e 4 tentativi identici sul 142 "no fallback model group
+  was found"). Nessun gradino locale: se il 142 non risponde, PC e synthetic*
+  non sono il cheap stack e competerebbero con la macchina che sta gia'
+  servendo. Restano fuori le richieste senza `messages` (embedding/media): un
+  target CHAT sarebbe 400.
+- cheap/auto diretto -> [] : dal 2026-12-07 e' l'endpoint GREZZO del 142
+  (richiesta utente): la catena free vive sull'alias qui sopra, quindi un suo
+  guasto arriva al client senza ripiego. Dal 2026-11-30 e' l'unico nome
+  `cheap/*` in config (la wildcard e' stata rimossa; i modelli nativi di
+  llama-swap non sono piu' chiamabili da litellm).
 - TUTTI gli altri (groq/*, gemini/*, openrouter/*, openrouter/free,
   ollama-cloud/* e QUALSIASI prefisso futuro)
   -> []: nessun fallback (richiesta utente 2026-10-25). La catch-all
@@ -659,6 +663,22 @@ HYBRID_SMALL_CHAIN = ("small-model",)
 # segnare a quota / in quarantena il punto di ingresso pubblico di un gruppo.
 HYBRID_ALL = (HYBRID_PUBLIC, HYBRID_GROUP,
               HYBRID_SMALL_PUBLIC, HYBRID_SMALL_GROUP)
+# --- hybrid-cheap-model: il 142 in testa, il free dietro --------------------
+# Richiesta utente 2026-12-07: nome PUBBLICO della catena del cheap stack. E'
+# un alias di config (model_group_alias -> deployment cheap/auto), non un
+# routing_group: nessun deployment duplicato e nessun tier. La catena verso le
+# riserve free e' quella che cheap/auto aveva come rete di sicurezza fino al
+# 2026-12-06 (_cheap_reserves), SPOSTATA sul nome nuovo: `cheap/auto` diretto
+# torna a essere l'endpoint grezzo senza ripiego.
+HYBRID_CHEAP_PUBLIC = "hybrid-cheap-model"
+# Punti di ingresso PUBBLICI: non si segnano MAI a quota (402) ne' in
+# quarantena. Vale per l'alias cheap lo stesso motivo dei gruppi: mettere in
+# quarantena il nome pubblico lo nasconderebbe dalla listing (_quar_note_fail
+# nel failure hook -> async_filter_listed_models) mentre il backend dietro
+# puo' essere semplicemente occupato. NON entra in HYBRID_ALL: quella tupla
+# governa anche i tier di async_filter_deployments e l'alias non ha membri tra
+# cui scegliere.
+ENTRYPOINT_NAMES = HYBRID_ALL + (HYBRID_CHEAP_PUBLIC,)
 # Tier 1 = QUALITA' PRIMA. L'ordine e' la priorita' a carico zero (least-busy
 # tie-break sul primo indice): syn:large:text primario. local-model resta
 # SECONDARIO: subentra quando il primario e' occupato (split sotto
@@ -710,7 +730,16 @@ HYBRID_SPLIT_WEIGHTS = {"synthetic/syn:large:text": 0.6,
 # valore vecchio.
 PINNED_CONTEXT = {HYBRID_PUBLIC: 196608, HYBRID_GROUP: 196608,
                   HYBRID_SMALL_PUBLIC: 65536, HYBRID_SMALL_GROUP: 65536,
-                  "small-model": 65536}
+                  "small-model": 65536,
+                  # alias del cheap stack (2026-12-07): 16384 = contesto REALE
+                  # dell'orchestratore del 142, lo stesso tetto di cheap/auto
+                  # (voce "cheap/" di CONTEXT_BY_PREFIX e model_info del
+                  # deployment). Pinnato perche' il nome e' un ALIAS: non ha
+                  # entry nella tabella statica e _DYN_CTX e' chiavato sul
+                  # listing (che per un alias riporta il target, ma non e'
+                  # garantito) - senza pin il clamp dimensionerebbe su
+                  # DEFAULT_CONTEXT 131072, cioe' 8x la finestra del Pi.
+                  HYBRID_CHEAP_PUBLIC: 16384}
 # Riserve di ULTIMA RISORSA (free): le wildcard NON possono essere membri di
 # un routing_group - il pattern verrebbe scelto alla lettera e all'upstream
 # arriverebbe model="*" (400, misurato). Si espandono per-request dai listing
@@ -1904,14 +1933,15 @@ _QUOTA_LOCK = threading.Lock()
 def _quota_note(model):
     """Segna `model` (il modello CONCRETO dell'upstream) a quota esaurita.
 
-    I nomi pubblici del gruppo (hybrid-model / hybrid-model-pool) NON si
-    segnano: una richiesta al gruppo passa per UN membro, e segnare il gruppo
-    significherebbe escluderli tutti. Pulisce le voci scadute ad ogni
+    I nomi pubblici (hybrid-model / hybrid-model-pool / hybrid-small-model /
+    hybrid-small-model-pool / hybrid-cheap-model) NON si segnano: una richiesta
+    al gruppo passa per UN membro, e segnare il gruppo significherebbe
+    escluderli tutti. Pulisce le voci scadute ad ogni
     scrittura, cosi' la mappa resta piccola senza thread di pulizia."""
     if not model:
         return
     name = str(model)
-    if name in HYBRID_ALL:
+    if name in ENTRYPOINT_NAMES:
         return
     now = time.monotonic()
     with _QUOTA_LOCK:
@@ -4718,21 +4748,37 @@ class ReasoningClamp(CustomLogger):
             # prefisso (local-model/small-model/embedding-model) e restano
             # nelle catene qui sopra. Vedi LLAMA_SWAP_MEDIA_PREFIX.
             data["fallbacks"] = []
-        elif model.startswith("cheap/"):
-            # RETE DI SICUREZZA del cheap stack (richiesta utente 2026-11-29,
-            # dopo l'incidente Open WebUI: `cheap/auto` -> 500 di llama-server
-            # "Failed to parse tool call arguments as JSON" e NESSUN ripiego,
-            # 4 tentativi identici sul 142). Il 142 resta un endpoint
-            # AGGIUNTIVO e non entra nelle catene altrui (regola 2026-11-25),
-            # ma una sua richiesta che fallisce ora ripiega sui pool GRATIS,
-            # risolti per-request come per hybrid-model: un 500 in
-            # render-template o un Pi spento non arrivano piu' al client.
-            # Dal 2026-11-30 il prefisso copre solo `cheap/auto` (wildcard
-            # rimossa): il ramo resta per non perdere la rete di sicurezza.
-            # Nessun gradino locale: se il 142 non risponde, il PC o
-            # synthetic* non sono "il cheap stack", e l'unica rete che non
-            # compete con la macchina che sta gia' servendo e' il cloud free.
+        elif model == HYBRID_CHEAP_PUBLIC:
+            # CATENA del cheap stack (richiesta utente 2026-12-07): il nome
+            # PUBBLICO che manda la richiesta al 142 e, se il Pi o
+            # llama-server non rispondono, ripiega sui pool GRATIS. E' la rete
+            # di sicurezza che fino al 2026-12-06 stava sul ramo `cheap/` qui
+            # sotto (introdotta il 2026-11-29 dopo l'incidente Open WebUI:
+            # `cheap/auto` -> 500 "Failed to parse tool call arguments as
+            # JSON" e 4 tentativi identici sul 142), SPOSTATA sul nome nuovo.
+            # Il nome e' un alias di config verso il deployment cheap/auto,
+            # che litellm risolve NEL ROUTER (dopo il pre-call hook): qui
+            # arriva ancora il nome mandato dal client (verificato su 1.113 -
+            # la riscrittura in auth copre solo i router_settings di
+            # key/team), quindi cheap/auto e hybrid-cheap-model possono avere
+            # policy diverse. Nessun gradino locale: se il 142 non risponde,
+            # il PC o synthetic* non sono "il cheap stack", e l'unica rete che
+            # non compete con la macchina che sta gia' servendo e' il cloud
+            # free (regola 2026-11-25). Restano fuori le richieste senza
+            # `messages` (embedding/media): un target CHAT sarebbe 400.
             data["fallbacks"] = self._cheap_reserves(data)
+        elif model.startswith("cheap/"):
+            # NESSUN fallback (richiesta utente 2026-12-07): questo ramo
+            # conteneva la rete di sicurezza `_cheap_reserves` (utente
+            # 2026-11-29); quella catena ora vive sul nome pubblico
+            # `hybrid-cheap-model` (ramo qui sopra: alias di config verso
+            # QUESTO stesso deployment). `cheap/auto` diretto torna a essere
+            # l'endpoint GREZZO del 142: se il Pi o llama-server falliscono,
+            # l'errore arriva al client cosi' com'e'. Dal 2026-11-30 il
+            # prefisso copre solo `cheap/auto` (la wildcard `cheap/*` e' stata
+            # rimossa): il ramo resta perche' un prefisso `cheap/` futuro non
+            # deve ereditare catene di altri stack.
+            data["fallbacks"] = []
         elif model in (HYBRID_PUBLIC, HYBRID_GROUP):
             # CATENA del gruppo: i NOSTRI locali PRIMA (richiesta utente
             # 2026-11-24: testo -> local-model, syn:small:text; vision ->
@@ -4917,7 +4963,10 @@ class ReasoningClamp(CustomLogger):
         # dalla listing il punto di ingresso pubblico, mentre il gruppo ha
         # ancora membri sani. Il membro che ha fallito si segna a parte, con
         # il suo nome concreto (vedi async_post_call_failure_deployment_hook).
-        if kind and requested not in HYBRID_ALL:
+        # Stessa regola per l'alias hybrid-cheap-model: il backend dietro e' il
+        # 142, e quarantenare il nome pubblico mentre il Pi e' solo occupato lo
+        # farebbe sparire dalle UI (ENTRYPOINT_NAMES).
+        if kind and requested not in ENTRYPOINT_NAMES:
             _quar_note_fail(requested, kind)
         return None
 
@@ -5079,11 +5128,13 @@ class ReasoningClamp(CustomLogger):
             return []
 
     def _cheap_reserves(self, data):
-        """Riserve free per UNA richiesta al cheap stack (richiesta utente
-        2026-11-29). Riusa `_hybrid_reserves`: stessa scelta per-request dai
-        listing in cache (openrouter/free, ollama-cloud, groq, gemini,
-        cloudflare - un nome per pool, i gratuiti soltanto), stesso filtro di
-        contesto e di vision.
+        """Riserve free per UNA richiesta al nome PUBBLICO del cheap stack
+        (`hybrid-cheap-model`, alias di config -> deployment cheap/auto;
+        richiesta utente 2026-12-07 - fino al 2026-12-06 la stessa catena
+        stava sul ramo `cheap/`, che ora non ripiega piu'). Riusa
+        `_hybrid_reserves`: stessa scelta per-request dai listing in cache
+        (openrouter/free, ollama-cloud, groq, gemini, cloudflare - un nome per
+        pool, i gratuiti soltanto), stesso filtro di contesto e di vision.
 
         Cosa NON deve passare di qui:
           - le richieste senza `messages` (embedding: `input`; media): un

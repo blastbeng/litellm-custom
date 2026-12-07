@@ -960,6 +960,23 @@ router_settings:
   model_group_alias:
     hybrid-model: hybrid-model-pool
     hybrid-small-model: hybrid-small-model-pool
+    # hybrid-cheap-model (richiesta utente 2026-12-07): nome PUBBLICO della
+    # catena del cheap stack. Punta al deployment cheap/auto (Orange Pi 142)
+    # e la catena verso le riserve free e' quella che cheap/auto aveva come
+    # rete di sicurezza fino al 2026-12-06: e' stata SPOSTATA qui, non
+    # duplicata - cheap/auto diretto resta l'endpoint grezzo SENZA fallback,
+    # hybrid-cheap-model e' il nome che ripiega sul cloud gratuito
+    # (_cheap_reserves in reasoning_clamp: openrouter/free, ollama-cloud,
+    # groq, gemini, cloudflare - un nome per pool, risolto per-request).
+    # Alias verso un DEPLOYMENT (non verso un routing_group): litellm lo
+    # risolve nel router, DOPO i pre-call hook, quindi il clamp vede ancora
+    # il nome mandato dal client e puo' dare ai due nomi policy diverse
+    # (verificato su 1.113: la riscrittura in auth copre solo gli
+    # router_settings di key/team, non l'alias globale di config).
+    # Limiti in /model/info = quelli del target (16384/8192, contesto reale
+    # del 142); PINNED_CONTEXT in reasoning_clamp tiene lo stesso tetto per
+    # clamp e compattazione.
+    hybrid-cheap-model: cheap/auto
   # enable_pre_call_checks DISATTIVO: con le wildcard i nomi espansi non
   # esistono nel registry statico di litellm e i pre-call checks sollevano
   # ModelNotMappedError PRIMA della chiamata, deviando tutto silenziosamente
