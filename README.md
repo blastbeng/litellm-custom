@@ -245,12 +245,59 @@ models: PC off → 503 in ~2s, huge model loading → up to 30 min.
 standalone model that can be called directly with **no** fallback. Since
 2026-11-24 it is the **local step** of two chains only:
 `synthetic/syn:small:text` and `synthetic/syn:small:vision` (identical
-chains). Since 2026-12-03 it is also the **first hop** of `hybrid-small-model`
-on both branches (`HYBRID_SMALL_CHAIN`, text and vision). On 2026-12-06 (user
-request) it left `hybrid-model` entirely: no longer a pool member and no
-longer a step of the vision chain (`HYBRID_CHAIN_VISION` is now
-`syn:small:vision` only). When a chain is exhausted, the upstream error
-reaches the client unchanged.
+chains). Since 2026-12-07 (user request) it is a hop of `hybrid-small-model`
+only — `syn:small:vision`, then `small-model` — and it left `hybrid-model`
+entirely on 2026-12-06 (no longer a member, no longer a chain step). When a
+chain is exhausted, the upstream error reaches the client unchanged.
+
+Group chains since **2026-12-07** (user request), after the member chosen by
+the router, in order:
+
+* `hybrid-model`: `syn:large:text` (member) → `local-model` → free reserves →
+  `syn:large:vision` (last resort, the most expensive model of the stack).
+* `hybrid-small-model`: text requests start on `syn:small:text` (member), image
+  requests on `syn:small:vision` (member) → `syn:small:vision` (retry on the
+  vision twin, its own deployment/cooldown) → `small-model` → free reserves →
+  `syn:large:text` → `syn:large:vision`. On a media request the text-only
+  steps (`syn:large:text`, and the text member) are dropped by the media
+  filter below, so the tail is just `syn:large:vision`.
+
+`HYBRID_CHAIN_TEXT`/`HYBRID_CHAIN_VISION` both are `local-model` now (they
+differ only if the two chains diverge again); the expensive tail is
+`HYBRID_CHAIN_TAIL` / `HYBRID_SMALL_TAIL`.
+
+### Media (image, file, audio, video) in the chains
+
+Since **2026-12-07** the chains are **media-aware**, and there are two layers:
+
+1. **`_request_media()`** classifies what the request carries — `image`,
+   `file` (chat `file`, Responses `input_file`, Anthropic `document`),
+   `audio`, `video` — sniffing the data-URL MIME too (a PDF inside
+   `image_url` is a *file*, not an image). Before this, only `image_url` /
+   `input_image` were seen: a `file` part was classified as text, the
+   text-only member was chosen and every hop rejected it.
+2. **`_can_take()` / `_declares_media()`** drop any chain step that does not
+   **explicitly** declare that media (`supports_vision`,
+   `supports_pdf_input`, `supports_audio_input`, `supports_video_input` in
+   `model_info`, or the listing modalities in `_DYN_MEDIA`). Silence is not a
+   promise: `cloudflare`/`groq` publish no modalities, and a text-only model
+   on a file/image is a guaranteed 400. `syn:large:vision` therefore
+   **must** keep `supports_vision: true` in `config.yaml`, or the tail is
+   dropped exactly when an image needs it.
+
+**Files are inlined before the call** (`_inline_file_parts`, pre-call hook).
+No upstream of this stack reads a `file`/`input_file`/`document` part —
+measured 2026-12-07 with one 44-byte `.py` sent as `application/octet-stream`:
+synthetic → 400 `Input contains unsupported content types`; llama-server chat
+→ **200 with the attachment silently dropped**; llama-server `/v1/responses` →
+400 `content parts of type 'input_file' are not supported (text and images
+are)`; openrouter → 402 (`$0.50` balance required for files); gemini /
+cloudflare / groq → 400. So the hook turns the part into **text** (PDF via
+`pypdf`, text files as-is, an `image/*` payload into a real image part) or,
+when it cannot be read, into an honest `<file name=... type=... bytes=...>`
+note. After that the request is plain text and *any* model — text-only
+included — serves it; there is no `supports_pdf_input` step to hunt for,
+because none declares it.
 
 Local Ollama was **removed from the whole stack**: its model from the
 `syn:small:*` chains on 2026-11-24 (user request: "we use just small-model from
@@ -444,9 +491,11 @@ quota-out models, non-chat/media models, contexts too small for the prompt and
 models that do not declare vision on an image request), so the reserve ladder
 is five different providers instead of five ids of the same one, and passes
 them as **per-request `fallbacks`**: they only fire once the whole group is
-exhausted. The chain in front of them is
-`local-model → syn:small:text` (text) or `syn:small:vision` (vision) —
-`small-model` left this group on 2026-12-06.
+exhausted. The chain in front of them is `local-model` (the same for text,
+image and file requests); **after** the reserves comes `syn:large:vision` —
+the last resort, the most expensive model of the stack (user request
+2026-12-07). `syn:small:text` and `small-model` are not steps of this chain
+any more (they left on 2026-12-06).
 
 **Cooldowns**: every member carries `allowed_fails_policy` (503/429/timeout/
 5xx → 1 allowed fail) and `cooldown_time: 45`, so one infrastructure failure
@@ -470,10 +519,15 @@ chain steps.
 would take more, but the group promises only what its full path — chain hop
 `small-model` included — really serves.)
 
-Flow: `hybrid-small/syn:small:text` (text) / `hybrid-small/syn:small:vision`
-(image) → **`small-model`** → free reserves (`openrouter/free`,
-`ollama-cloud`, `groq`, `gemini`, `cloudflare`, one healthy concrete id per
-pool, vision-filtered).
+Flow (user request 2026-12-07): `hybrid-small/syn:small:text` (text) /
+`hybrid-small/syn:small:vision` (image) → **`syn:small:vision`** (retry on the
+vision twin — its own deployment and cooldown, so it is a real second attempt)
+→ **`small-model`** → free reserves (`openrouter/free`, `ollama-cloud`, `groq`,
+`gemini`, `cloudflare`, one healthy concrete id per pool, media-filtered) →
+**`syn:large:text`** → **`syn:large:vision`** (expensive tail, last). On an
+image request the text-only steps are dropped by the media filter, so the tail
+is `syn:large:vision` alone. `HYBRID_SMALL_CHAIN` is
+`(SYN_SMALL_VISION, "small-model")`, the tail is `HYBRID_SMALL_TAIL`.
 
 **Why two extra deployments.** litellm 1.111 validates `routing_groups` at
 startup and refuses a `model_name` that appears in two groups (`routing_groups:
@@ -488,10 +542,11 @@ own ids/cooldowns and `hybrid-model-pool` is untouched.
   `routing_strategy: least-busy`) and
   `model_group_alias: hybrid-small-model → hybrid-small-model-pool` (needed for
   `/model/info`).
-* `small-model` is **not** a member, only the first chain hop
-  (`HYBRID_SMALL_CHAIN`): keeping it out of the pool means `least-busy` cannot
-  hand a concurrent request to the single-slot local model instead of the
-  primary, and a `small-model` failure is never re-tried as its own fallback.
+* `small-model` is **not** a member, only a chain hop (`HYBRID_SMALL_CHAIN`,
+  after the `syn:small:vision` retry): keeping it out of the pool means
+  `least-busy` cannot hand a concurrent request to the single-slot local model
+  instead of the primary, and a `small-model` failure is never re-tried as its
+  own fallback.
   There is **no weighted split** here (`HYBRID_SPLIT_WEIGHTS` is hybrid-model
   only): strict priority, failover only.
 * Context pinned to **65536** (`PINNED_CONTEXT` / `CONTEXT_BY_PREFIX`, user

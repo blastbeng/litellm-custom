@@ -362,6 +362,17 @@ model_list:
       # budget: direttiva utente 2026-10-06)
       max_tokens: 32768
     model_info:
+      # dichiarato VISION-CAPABLE (richiesta utente 2026-12-07): e' la CODA
+      # di entrambi i gruppi, DOPO le riserve free, per le richieste con
+      # immagine. Senza questa riga _can_take lo scarterebbe proprio sulle
+      # richieste con immagine (il silenzio non e' una promessa) e la coda
+      # costosa non partirebbe mai quando serve.
+      supports_vision: true
+      # cooldown PROPRIO: un fallo di questo hop (che e' l'ULTIMA risorsa,
+      # il modello piu' caro dello stack) non deve ripetersi a ogni
+      # richiesta mentre e' morto; dopo 45s torna eleggibile.
+      allowed_fails_policy: *hybrid_cooldown
+      cooldown_time: 45
       max_input_tokens: 524288
       max_output_tokens: 65536
       max_tokens: 65536
@@ -378,7 +389,7 @@ model_list:
     model_info:
       # dichiarato VISION-CAPABLE (utente 2026-11-24): e' il primo gradino
       # vision del tier 2 di hybrid-model, e la catena di ripiego lo tiene
-      # solo sulle richieste con immagine (_config_supports_vision). Senza
+      # solo sulle richieste con immagine (_declares_media). Senza
       # questa riga il silenzio lo escluderebbe dalla catena vision.
       supports_vision: true
       # membro di hybrid-model (tier 2 vision): stessa policy di cooldown
