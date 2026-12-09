@@ -35,6 +35,10 @@ nulla (openrouter/*, ollama-cloud/*) il valore passa INALTERATO.
 - synthetic/* : lista dal listing (i modelli sono tolleranti, ma la lista
   dice quali valori sono davvero dichiarati); modello sconosciuto -> il
   valore passa inalterato.
+- opencode/* : vocabolario PER-MODELLO molto eterogeneo dal listing
+  (capabilities.reasoning.effort, tradotto da opencode-gw); i modelli che
+  non dichiarano reasoning -> parametro rimosso, quelli non ancora letti dal
+  listing -> valore inalterato.
 - hybrid-model / hybrid-small-model : il membro si scopre DOPO questo hook,
   quindi il valore viaggia nel metadata e viene normalizzato dal
   async_pre_call_deployment_hook sul modello CONCRETO di ogni hop (retry e
@@ -564,6 +568,14 @@ CONTEXT_BY_PREFIX = (
     # da 24k -> 400. Allineato a model_info.max_input_tokens di config.yaml
     # (quello e' il TETTO, questo il pavimento).
     ("cloudflare/", 24000),
+    # OpenCode Console: floor = MINIMO vero del catalogo chat al 2026-12-09
+    # (gpt-5.3-codex-spark = 128000; il massimo e' 4194304 del free
+    # subq-savant). Il contesto REALE per-modello arriva dal listing di
+    # opencode-gw (limit.context -> context_length -> _DYN_CTX) e ha la
+    # precedenza: questo valore conta solo finche' il listing non e' stato
+    # letto, dove un tetto generoso manderebbe un prompt enorme a un modello
+    # da 128k. Allineato a config.yaml (model_info.max_input_tokens = tetto).
+    ("opencode/", 128000),
 )
 
 # --- reasoning_effort SUPPORTATI per-modello / per-provider ---
@@ -5510,6 +5522,20 @@ class ReasoningClamp(CustomLogger):
                 # lista pubblicata (supported_efforts -> _DYN_EFFORTS) il
                 # parametro NON parte (vale il default Cloudflare)
                 supported = _efforts_for(model) or ()
+            elif model.startswith("opencode/"):
+                # Vocabolario dal listing (opencode-gw traduce
+                # capabilities.reasoning.effort -> reasoning_parameters.
+                # efforts): MOLTO diverso per modello (glm low/high/max,
+                # gpt-5.6-luna anche none/xhigh, mistral-large solo
+                # none/high, 11 modelli chat senza reasoning affatto).
+                # - lista presente            -> normalizza sul vocabolario;
+                # - modello nel listing senza lista (_DYN_CTX popolato ma
+                #   _DYN_EFFORTS assente) -> NON e' un modello reasoning:
+                #   parametro RIMOSSO (un valore esplicito sarebbe 400);
+                # - listing non ancora letto -> None, valore inalterato.
+                supported = _efforts_for(model)
+                if supported is None and model in _DYN_CTX:
+                    supported = ()
             else:
                 # openrouter/*, ollama-cloud/*, modelli locali, prefissi
                 # futuri: vocabolario non dichiarato -> il valore passa

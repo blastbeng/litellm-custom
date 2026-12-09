@@ -16,6 +16,7 @@ wildcard model listing, fallback policy and `reasoning_effort` handling.
                      │   │    (compressione in-process) │               openrouter.ai,     │
                      │   └──┬───┬───┬───────────────────┘               generativelanguage,│
                      │      │   │   │                                   api.synthetic.new,│
+                     │      │   │   │                                   opencode.ai,     │
                      │      │   │   ├────────────► llama-gate ──► blastpc:11435          │
                      │      │   │   │      (TCP gate, http|https auto, PC off → 503)      │
                      │      │   │   └────────────► llama-gate-cheap ──► 192.168.1.142    │
@@ -25,6 +26,7 @@ wildcard model listing, fallback policy and `reasoning_effort` handling.
                      │      │   ├────► openrouter-gw ─┐                               │
                      │      │   ├────► groq-gw ───────┤ (diretto: nessun proxy)        │
                      │      │   ├────► gemini-gw ─────┤                               │
+                     │      │   ├────► opencode-gw ───┤                               │
                      │      │   └────► cloudflare-gw ─┴──► internet (api.*)             │
                      │      │                                                          │
                      └────────────────────────────────────────────────────────────────┘
@@ -47,6 +49,7 @@ del contesto ora la fa **headroom** dentro litellm (vedi sotto).
 | `openrouter-gw` | `openrouter-gw/gw.py` | OpenRouter listing: path `/v1/*`→`/api/v1/*` + id prefix `openrouter/` |
 | `groq-gw`, `gemini-gw` | `provider-gw/gw.py` (generic) | listing with `ID_PREFIX`, `PATH_PRE`, last-good cache |
 | `cloudflare-gw` | `cloudflare-gw/gw.py` (dedicated) | Workers AI listing from the REST search endpoint, rewritten as OpenAI `/v1/models`: id prefix `cloudflare/`, property mapping (`context_length`, `pricing`, `reasoning_parameters`), free-plan / deprecated / `-lora` filters, last-good cache |
+| `opencode-gw` | `opencode-gw/gw.py` (dedicated) | OpenCode Console listing: `*/models`→`/inference/openai/v1/models`, id prefix `opencode/`, property mapping (`limit.context`→`context_length`, `capabilities.reasoning.effort`→`reasoning_parameters.efforts`, `modalities.input`→`supports_*`), `type=="chat"` filter, last-good cache. Chat/SSE pass through untouched (api_base is already the native path) |
 | `reasoning_clamp.py` | litellm callback | `reasoning_effort` policy (no injected default, `x-litellm-reasoning-effort`/`x-reasoning-effort` header wins over the body, per-provider normalization) + fallback policy + semantic-cache opt-in (`Cache-Control`) |
 | `headroom_callback.py` | litellm callback | `HeadroomUserClamp` (headroom-ai): comprime **in-process** tool output e messaggi utente strutturati (JSON/CSV) con `compress_user_messages=True`, fail-open (un errore logga un warning e la richiesta prosegue invariata). Tre strati limitano la perdita dei tool output (2026-11-19): (1) gli ultimi `HR_PROTECT_LAST` messaggi (default 6) restano verbatim — il tool output che l'agente sta leggendo e' sempre integro; (2) i tool di lettura (`*file_read*`, `*grep*`, `*glob*`, …) sono esclusi dal path lossy perché AiderDesk manda nomi qualificati (`power---file_read`) che i default upstream non matchano; (3) i messaggi `user` che sembrano dump di log restano protetti (`ProtectRecentAndLogs`). **Quarto strato (2026-11-24): regime scelto per richiesta.** Riprodotto in container su un trascritto agentico di 12 turni (34 993 token di log nei tool output): il regime upstream lo riduceva a 3 742 token (-89 %) sostituendo 11 tool output su 12 con `[N lines omitted … hash=…]`, e i tre strati coprivano solo ~1,5 turni. Ora le richieste **agentiche** (`tools`/`functions` nel body, oppure storia con `role: tool`, `tool_calls`, `function_call`, o Responses `function_call_output`) usano `mode="agent"` di headroom (lossless con `verify_lossless`: nessun marcatore, nessuna rimozione — misurato: stesso trascritto 34 993 → 34 993, e in questo stack headroom comprimeva *solo* dump di log e array JSON, quindi il regime lossless costa ~0); le altre (chat, log analysis, RAG) tengono il regime lossy di prima con `compress_user_messages=True`. Override: header `x-headroom-mode: off / lossless / lossy`, poi `HR_MODE` (globale), poi `HR_AGENT_MODE` (default `lossless`). Ogni richiesta lascia una riga `[headroom] <mode> <model>: N -> M tok` (prima non c'era **nessuna** riga headroom, quindi non si distingueva "non comprime" da "fallisce in silenzio"). Prosa e codice restano intatti e **Kompress/ML non e' installato** (nessuna AI locale). litellm 1.109 rifiuta il path alla classe (serve un'istanza, come `rclamp`) e invoca l'hook solo se `async_pre_call_hook` e' definito nella classe concreta: per questo la sottoclasse lo ri-dichiara. Senza `transformers` il callback registra la **stima** come backend tokenizer HuggingFace (`_force_estimation_without_transformers`): headroom 0.41.0 importa `transformers` fuori dal `try` e per i modelli qwen/deepseek/llama l'eccezione annullava l'intera compressione ("Compression failed … No module named 'transformers'") |
 | `Dockerfile.litellm` | build di `litellm-headroom:local` | litellm upstream **+ headroom-ai** nel venv `/app/.venv`. litellm resta pinnato alla versione del base image (headroom-ai lo aggiornerebbe: senza constraint pip passa 1.109.0 → 1.109.1). Buildata da `manage-docker` (e a mano con `docker compose build litellm`) |
@@ -151,6 +154,61 @@ generic gateway:
 - **Cache.** Last-good listing is written *after* the mapping (ids already in
   public form) and served with `X-Models-Cache: stale` when Cloudflare is
   unreachable (`MODELS_CACHE=0` disables).
+
+### OpenCode Console (`opencode-gw`)
+
+OpenCode's catalogue (`opencode.ai/inference`) cannot be proxied by the
+generic gateway. Three reasons, all verified on 2026-12-09:
+
+- **Listing path.** litellm asks `{host}/v1/models` and ignores the api_base
+  path (`_fetch_model_ids` in `litellm/llms/openai/chat/gpt_transformation.py`);
+  `opencode.ai/v1/models` is a **404 HTML page**. The catalogue lives at
+  `/inference/openai/v1/models` (85 `type: "chat"` out of 116 models on
+  2026-12-09).
+- **Public ids.** every id is prefixed with `opencode/` in the listing; the
+  wildcard capture strips it, so OpenCode receives the native id (no slashes
+  in OpenCode ids, so no rename corruption).
+- **Listing shape.** the real context is in `limit.context` (not
+  `context_length`), the effort vocabulary in `capabilities.reasoning.effort`
+  (not `reasoning_parameters.efforts`), media in `modalities.input` as MIME
+  types. Mapping done by the gateway:
+
+  | OpenCode field | Listing field |
+  |---|---|
+  | `id` | `id` with `opencode/` prepended |
+  | `limit.context` | `context_length` (→ `_DYN_CTX`) |
+  | `limit.output` | `max_output_tokens` |
+  | `capabilities.reasoning.effort` | `reasoning_parameters.efforts` (→ `_DYN_EFFORTS`) |
+  | `modalities.input` (`image/*`, `application/pdf`, `audio/*`, `video/*`) | `supports_vision` / `supports_pdf_input` / `supports_audio_input` / `supports_video_input` |
+
+- **Path.** `api_base` is `http://opencode-gw/inference/openai/v1`, so
+  `chat/completions` passes through **untouched**; only `*/models` (litellm's
+  `/v1/models` and `_fetch_pattern_models`' `{api_base}/models`) is rewritten.
+- **Filter.** `CHAT_ONLY=1` (default) keeps `type == "chat"` only: image,
+  video, embedding, decision, realtime and transcription models cannot be
+  served by a `mode: chat` wildcard (`CHAT_ONLY=0` lists them anyway).
+- **Cross-API translation.** One `openai/*` wildcard is enough: the Console
+  docs state that every *text* model also works through the other APIs
+  ("Console translates"), so GPT (native Responses), Claude/Qwen (native
+  Messages) and Gemini (native generate-content) all answer on
+  `chat/completions`. The `/v1/responses` route still goes through the
+  `reasoning_clamp` bridge, as for every chat-only upstream.
+- **Auth.** the key lives in `config/config.yaml` and arrives here as the
+  client `Authorization`; on the listing it is **dropped**
+  (`MODELS_PUBLIC=1`, default) because the public and the keyed catalogue are
+  identical (116 ids, no difference).
+- **Cache.** last-good listing written *after* the mapping in
+  `/cache/models.json`, served with `X-Models-Cache: stale`
+  (`MODELS_CACHE=0` disables).
+- **Billing.** a valid key with an empty workspace balance makes every paid
+  model answer **402 "Your balance is empty"**, and the `-free` models answer
+  **429** outside the OpenCode client. Both come from OpenCode: they prove the
+  routing works and only a top-up unlocks the models.
+- **`reasoning_effort` is per model and heterogeneous.** `glm-5.3`:
+  `low/high/max`; `gpt-5.6-luna`: `none/low/medium/high/xhigh/max`;
+  `mistral-large-4`: `none/high`; 11 chat models do not reason at all.
+  `reasoning_clamp` normalizes on `_DYN_EFFORTS` and **removes** the parameter
+  for models known from the listing with no vocabulary.
 
 ### Quota notices served as a 200
 
@@ -399,8 +457,8 @@ endpoint with no fallback. See *Hybrid cheap model* below.
   The same prefix check keeps these models out of the context-cascade
   **worker pool** (`_worker_pool`), where their local-hardware tier would
   otherwise rank them first as compression workers.
-- **Everything else** (`groq/*`, `gemini/*`, `cloudflare/*`, `openrouter/*`,
-  `openrouter/free`, `ollama-cloud/*`, and any future prefix)
+- **Everything else** (`groq/*`, `gemini/*`, `cloudflare/*`, `opencode/*`,
+  `openrouter/*`, `openrouter/free`, `ollama-cloud/*`, and any future prefix)
   → **no fallback**.
 
 ⚠️ Fallback keys in litellm do **not** support wildcards
@@ -682,6 +740,7 @@ published *and* the deployment points at one of them, the parameter is
 | `gemini/*`, `models/*` | `high/medium/low/minimal/none` (static; verified 2026-12-06: `xhigh`/`max` are a hard 400 upstream) | `xhigh`/`max` → `high` |
 | `groq/*` | `openai/gpt-oss-*`: `low/medium/high`; `qwen/*`: + `none/default` | any other Groq model (`allam-2-7b`, whisper, ...) → parameter **removed** (hard 400) |
 | `cloudflare/*` | per model, from the listing `supported_efforts` (cloudflare-gw synthesizes `reasoning_parameters.efforts`) | `xhigh`/`max` → the model's top valid value; **no published list** → parameter removed, Cloudflare default applies |
+| `opencode/*` | per model, from the listing `capabilities.reasoning.effort` (opencode-gw synthesizes `reasoning_parameters.efforts`) | `xhigh`/`max` → the model's top valid value; model known from the listing **without** a vocabulary → parameter removed; listing not read yet → value passed unchanged |
 | `openrouter/*`, `ollama-cloud/*` | not declared by the endpoint | value passed **unchanged** (OpenRouter documents `max/xhigh/high/medium/low/minimal/none`) |
 | `hybrid-model`, `hybrid-small-model` | resolved per member | the raw value travels in `metadata.rclamp_effort` and `async_pre_call_deployment_hook` normalizes it on the **concrete** `litellm_params.model` of every hop — retries and every fallback hop included |
 | everything else (local models, future prefixes) | not declared | value passed unchanged |
@@ -1344,6 +1403,7 @@ docker-compose.yml
 reasoning_clamp.py        # litellm callback (reasoning + fallbacks + clamp + overflow cascade)
 llama-gate/gate.py
 openrouter-gw/gw.py
+opencode-gw/gw.py         # OpenCode Console gateway (listing rewrite + mapping + chat filter + cache)
 cloudflare-gw/gw.py       # Workers AI gateway (REST listing -> /v1/models, filters, cache)
 provider-gw/gw.py         # generic gateway (ID_PREFIX / PATH_PRE / cache)
 .env                      # POSTGRES_PASSWORD + UI_USERNAME/UI_PASSWORD — NOT committed

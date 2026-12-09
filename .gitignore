@@ -2,6 +2,7 @@
 config/config.yaml
 provider-gw/cache/
 cloudflare-gw/cache/
+opencode-gw/cache/
 *.sub
 __pycache__/
 .env

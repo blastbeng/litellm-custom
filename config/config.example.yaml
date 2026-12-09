@@ -690,6 +690,31 @@ model_list:
       max_output_tokens: 32768
       max_tokens: 262144
 
+  # --- Modelli OpenCode Console: importati in automatico ----------------
+  # Nome pubblico "opencode/<id-nativo>". api_base = path nativo OpenAI-
+  # compatibile: la chat passa inalterata dal gateway, che traduce SOLO il
+  # listing (litellm interroga {host}/v1/models ignorando il path; su
+  # opencode.ai e' 404 HTML) e prefissa gli id (vedi opencode-gw/gw.py).
+  # Il gateway filtra type=="chat" (85 su 116 al 2026-12-09) e traduce
+  # limit.context -> context_length, capabilities.reasoning.effort ->
+  # reasoning_parameters.efforts, modalities.input -> supports_*.
+  # model_info = tetto del gruppo; il contesto REALE per-modello arriva dal
+  # listing (_DYN_CTX); floor statico in CONTEXT_BY_PREFIX ("opencode/",
+  # 128000). NIENTE max_tokens/reasoning_effort di default (come
+  # openrouter/*): il vocabolario dell'effort viene dal listing.
+  # La API key e' personale e va in config/config.yaml (gitignored).
+  # RICHIEDE SALDO sul workspace: senza credito ogni modello paid risponde
+  # 402 "Your balance is empty"; i "-free" rispondono 429 fuori da OpenCode.
+  - model_name: opencode/*
+    litellm_params:
+      model: openai/*
+      api_base: http://opencode-gw/inference/openai/v1
+      api_key: oc_sk-YOUR_OPENCODE_API_KEY
+    model_info:
+      mode: chat   # upstream chat-only: niente /responses nativa; /v1/responses passa dal bridge (reasoning_clamp)
+      max_input_tokens: 4194304
+      max_output_tokens: 131072
+
   # --- Modelli Ollama Cloud (ollama.com): importati in automatico ---
   # Nome pubblico "ollama-cloud/<model>": il prefisso "-cloud" marca che sono
   # i modelli di ollama.com (cloud), NON locali. L'Ollama locale (Windows/
