@@ -899,6 +899,38 @@ def _register_hybrid_listing():
 
 
 _register_hybrid_listing()
+
+
+def _register_happywan_pricing():
+    """Pubblica i tier di risoluzione di happywan nel cost map.
+
+    Il cost map bundled di litellm ha una entry per dashscope/happywan senza
+    prezzi per-tier: l'adapter DashScope video la legge come "nessun tier
+    offerto" e RIFIUTA parameters.resolution (es. 720P). I prezzi su
+    litellm_params del deployment vengono azzerati dalla registrazione
+    condivisa del backend; register_model invece scrive direttamente nel cost
+    map (persist_across_reloads=True). Stessi valori del deployment in
+    config.yaml (USD/sec output, docs.qwencloud.com/models/happywan:
+    480P / 720P / 1080P).
+    """
+    try:
+        import litellm as _litellm
+
+        _litellm.register_model({
+            "dashscope/happywan": {
+                "litellm_provider": "dashscope",
+                "mode": "video_generation",
+                "output_cost_per_second_480p": 0.041256,
+                "output_cost_per_second_720p": 0.082513,
+                "output_cost_per_second": 0.165025,
+            }
+        })
+    except Exception as _err:      # mai bloccare l'import della callback
+        print(f"[reasoning_clamp] register_model(dashscope/happywan) fallita: "
+              f"{type(_err).__name__}: {_err}", flush=True)
+
+
+_register_happywan_pricing()
 MIN_OUTPUT_TOKENS = 1024  # sotto questo una risposta reasoning non e' utile
 SAFETY_MARGIN = 1024      # margine per l'errore della stima
 # F-EVIT: ultima spiaggia prima del 413 - se il PROMPT da solo ci sta

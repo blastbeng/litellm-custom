@@ -732,6 +732,11 @@ model_list:
       api_base: http://qwencloud-gw/api/v1/services/aigc/multimodal-generation/generation
       api_key: sk-sp-YOUR_QWENCLOUD_TOKEN_PLAN_KEY
       timeout: 600
+      # OpenWebUI chiede sempre response_format=b64_json (regex modelli URL solo
+      # ^gpt-image): l'adapter DashScope non lo supporta e lo rifiuta. Drop dei
+      # parametri non supportati -> LiteLLM restituisce l'URL DashScope, che
+      # OpenWebUI scarica e salva come fa gia' per gli altri provider.
+      drop_params: true
     model_info:
       mode: image_generation
 
@@ -765,10 +770,14 @@ model_list:
   - model_name: qwencloud-video/happywan
     litellm_params:
       model: dashscope/happywan
-      # NOTA: il cost map di litellm non ha i tier di risoluzione per
-      # happywan, quindi l'adapter RIFIUTA "resolution" (lascia il default
-      # upstream 1080P). Durata/ratio/reference_task_type passano in
-      # parameters nel body di /v1/videos.
+      # happywan non e' nel cost map bundled di litellm: senza prezzi per-tier
+      # l'adapter DashScope rifiuta parameters.resolution ("not offered at
+      # resolution"). I prezzi su litellm_params sovrascrivono il cost map e
+      # abilitano i tier (USD/sec output da docs.qwencloud.com/models/happywan:
+      # 480P / 720P / 1080P), mantenendo corretta la contabilita' di litellm.
+      output_cost_per_second_480p: 0.041256
+      output_cost_per_second_720p: 0.082513
+      output_cost_per_second: 0.165025
       api_base: http://qwencloud-gw
       api_key: sk-sp-YOUR_QWENCLOUD_TOKEN_PLAN_KEY
       timeout: 1800
