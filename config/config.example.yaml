@@ -715,6 +715,75 @@ model_list:
       max_input_tokens: 1048576
       max_output_tokens: 393216
 
+  # --- MEDIA QwenCloud Token Plan: deployment ESPLICITI (image/video/tts) --
+  # NIENTE wildcard per i media: con il provider dashscope litellm espande le
+  # wildcard dal catalogo bundled ignorando api_base. Gli adapter nativi
+  # DashScope di litellm parlano i protocolli nativi Token Plan:
+  #   image -> /api/v1/services/aigc/multimodal-generation/generation
+  #            (generazione e modifica; api_base = URL completo)
+  #   video -> root del gw; adapter su
+  #            /api/v1/services/aigc/video-generation/video-synthesis + /api/v1/tasks/{id}
+  #   tts   -> root del gw; adapter su /api/v1/services/audio/tts/SpeechSynthesizer
+  # Tutte le chiamate passano da qwencloud-gw (passthrough) con la chiave
+  # Token Plan sk-sp-.... NESSUN fallback (prefissi media in reasoning_clamp).
+  - model_name: qwencloud-image/qwen-image-3.0-pro
+    litellm_params:
+      model: dashscope/qwen-image-3.0-pro
+      api_base: http://qwencloud-gw/api/v1/services/aigc/multimodal-generation/generation
+      api_key: sk-sp-YOUR_QWENCLOUD_TOKEN_PLAN_KEY
+      timeout: 600
+    model_info:
+      mode: image_generation
+
+  - model_name: qwencloud-image/wan2.7-image
+    litellm_params:
+      model: dashscope/wan2.7-image
+      api_base: http://qwencloud-gw/api/v1/services/aigc/multimodal-generation/generation
+      api_key: sk-sp-YOUR_QWENCLOUD_TOKEN_PLAN_KEY
+      timeout: 600
+    model_info:
+      mode: image_generation
+
+  - model_name: qwencloud-image/wan2.7-image-pro
+    litellm_params:
+      model: dashscope/wan2.7-image-pro
+      api_base: http://qwencloud-gw/api/v1/services/aigc/multimodal-generation/generation
+      api_key: sk-sp-YOUR_QWENCLOUD_TOKEN_PLAN_KEY
+      timeout: 600
+    model_info:
+      mode: image_generation
+
+  - model_name: qwencloud-video/wan3.0-video
+    litellm_params:
+      model: dashscope/wan3.0-video
+      api_base: http://qwencloud-gw
+      api_key: sk-sp-YOUR_QWENCLOUD_TOKEN_PLAN_KEY
+      timeout: 1800
+    model_info:
+      mode: video_generation
+
+  - model_name: qwencloud-video/happywan
+    litellm_params:
+      model: dashscope/happywan
+      # NOTA: il cost map di litellm non ha i tier di risoluzione per
+      # happywan, quindi l'adapter RIFIUTA "resolution" (lascia il default
+      # upstream 1080P). Durata/ratio/reference_task_type passano in
+      # parameters nel body di /v1/videos.
+      api_base: http://qwencloud-gw
+      api_key: sk-sp-YOUR_QWENCLOUD_TOKEN_PLAN_KEY
+      timeout: 1800
+    model_info:
+      mode: video_generation
+
+  - model_name: qwencloud-tts/qwen-audio-3.0-tts-plus
+    litellm_params:
+      model: dashscope/qwen-audio-3.0-tts-plus
+      api_base: http://qwencloud-gw
+      api_key: sk-sp-YOUR_QWENCLOUD_TOKEN_PLAN_KEY
+      timeout: 300
+    model_info:
+      mode: audio_speech
+
   # --- Modelli Ollama Cloud (ollama.com): importati in automatico ---
   # Nome pubblico "ollama-cloud/<model>": il prefisso "-cloud" marca che sono
   # i modelli di ollama.com (cloud), NON locali. L'Ollama locale (Windows/

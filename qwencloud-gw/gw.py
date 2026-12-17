@@ -16,6 +16,12 @@ Perche' esiste (verificato 2026-12-17 dal container litellm):
      la wildcard e' mode chat, quindi con FILTER=1 (default) restano fuori.
 4. Il listing richiede l'API key (401 senza): l'Authorization del client
    viene INOLTRATO anche su /models.
+5. I MEDIA Token Plan (image/video/tts, deployment espliciti con adapter
+   dashscope nativi) passano da qui in passthrough sui path nativi
+   /api/v1/services/... e /api/v1/tasks/...; sui GET viene tolto
+   X-DashScope-Async (l'adapter video lo manda anche sul polling e Token
+   Plan lo rifiuta con 403 "current user api does not support asynchronous
+   calls").
 
 Path: l'api_base in config e' http://qwencloud-gw/compatible-mode/v1, cosi'
 le chiamate chat (api_base + /chat/completions) passano INALTERATE. Solo il
@@ -294,6 +300,14 @@ class Handler(BaseHTTPRequestHandler):
         if clen:
             body = self.rfile.read(clen)
         headers = self._upstream_headers(models=models)
+        if method == "GET":
+            # l'adapter video di litellm aggiunge X-DashScope-Async: enable a
+            # OGNI chiamata, anche al polling GET /api/v1/tasks/{id}; Token
+            # Plan rifiuta quel header sul polling con 403 AccessDenied
+            # ("current user api does not support asynchronous calls"). Il
+            # polling e' sincrono: l'header va tolto solo sui GET.
+            headers = {k: v for k, v in headers.items()
+                       if k.lower() != "x-dashscope-async"}
         try:
             if models:
                 try:

@@ -408,6 +408,11 @@ services:
   #   TUTTI i modelli da litellm fino al refresh successivo.
   # Auth: la key vive in config/config.yaml e arriva qui come Authorization
   # del client; sul listing viene INOLTRATA (QwenCloud risponde 401 senza).
+  # MEDIA: le chiamate image/video/tts (deployment espliciti con adapter
+  # dashscope nativi in config.yaml) passano di qui in passthrough sui path
+  # nativi /api/v1/services/... e /api/v1/tasks/...; sui GET il gw toglie
+  # X-DashScope-Async (l'adapter video lo manda anche sul polling e Token
+  # Plan risponde 403).
   qwencloud-gw:
     container_name: qwencloud-gw
     mem_limit: 384m

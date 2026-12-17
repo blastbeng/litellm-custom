@@ -464,6 +464,17 @@ SYN_EMBED_FALLBACKS = ["embedding-model"]
 # client cosi' com'e'.
 LLAMA_SWAP_MEDIA_PREFIX = "llama-swap/"
 
+# MEDIA QwenCloud Token Plan (deployment espliciti, adapter dashscope nativi):
+# image (giochi + edit), video e tts. NESSUN fallback e MAI operai della
+# cascata, stessa regola dei media llama-swap: un modello chat su una
+# richiesta media risponderebbe 400. I prefissi pubblici sono i tre namespace
+# qwencloud-image/ , qwencloud-video/ , qwencloud-tts/ (il chat e' qwencloud/).
+QWENCLOUD_MEDIA_PREFIXES = (
+    "qwencloud-image/",
+    "qwencloud-video/",
+    "qwencloud-tts/",
+)
+
 # --- contesti (model_info.max_input_tokens di config.yaml) ---
 # Serve la mappa QUI perche' i modelli sono wildcard/custom:
 # litellm.get_max_tokens("local-model") fallisce ("isn't mapped yet") e il
@@ -4022,7 +4033,8 @@ class ReasoningClamp(CustomLogger):
             # Il prefisso "llama-swap/" li identifica tutti (i CHAT di
             # llama-swap hanno nomi senza prefisso). Vedi
             # LLAMA_SWAP_MEDIA_PREFIX.
-            if n.startswith(LLAMA_SWAP_MEDIA_PREFIX):
+            if n.startswith(LLAMA_SWAP_MEDIA_PREFIX) or n.startswith(
+                    QWENCLOUD_MEDIA_PREFIXES):
                 return False
             # MAI un modello costoso come operario (utente 2026-10-07: il
             # prezzo comprime, non il flagship): escluso, non demotato.
@@ -5376,7 +5388,8 @@ class ReasoningClamp(CustomLogger):
             # syn:small:vision, embedding nomic) restano le uniche catene
             # synthetic/* esistenti.
             data["fallbacks"] = []
-        elif model.startswith(LLAMA_SWAP_MEDIA_PREFIX):
+        elif model.startswith(LLAMA_SWAP_MEDIA_PREFIX) or model.startswith(
+                QWENCLOUD_MEDIA_PREFIXES):
             # richiesta utente 2026-10-16: i MEDIA di llama-swap (img-*,
             # vid-*, tts-*, music-*) NON hanno MAI un fallback. Il ramo sta
             # PRIMA della catch-all finale: senza di esso i media
@@ -5790,7 +5803,8 @@ class ReasoningClamp(CustomLogger):
                     continue
                 if any(b in n.lower() for b in NON_CHAT_WORKER_SUBSTRINGS):
                     continue
-                if n.startswith(LLAMA_SWAP_MEDIA_PREFIX):
+                if n.startswith(LLAMA_SWAP_MEDIA_PREFIX) or n.startswith(
+                        QWENCLOUD_MEDIA_PREFIXES):
                     continue
                 if n.startswith("openrouter/") and not (
                         n == "openrouter/free" or n.endswith(":free")):
