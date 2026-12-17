@@ -690,30 +690,30 @@ model_list:
       max_output_tokens: 32768
       max_tokens: 262144
 
-  # --- Modelli OpenCode Console: importati in automatico ----------------
-  # Nome pubblico "opencode/<id-nativo>". api_base = path nativo OpenAI-
-  # compatibile: la chat passa inalterata dal gateway, che traduce SOLO il
-  # listing (litellm interroga {host}/v1/models ignorando il path; su
-  # opencode.ai e' 404 HTML) e prefissa gli id (vedi opencode-gw/gw.py).
-  # Il gateway filtra type=="chat" (85 su 116 al 2026-12-09) e traduce
-  # limit.context -> context_length, capabilities.reasoning.effort ->
-  # reasoning_parameters.efforts, modalities.input -> supports_*.
+  # --- Modelli QwenCloud Token Plan: importati in automatico ------------
+  # Nome pubblico "qwencloud/<id-nativo>". api_base = path nativo OpenAI-
+  # compatibile (/compatible-mode/v1): la chat passa inalterata dal gateway,
+  # che traduce SOLO il listing (litellm interroga {host}/v1/models ignorando
+  # il path; su QwenCloud /v1/models e' 404), filtra i modelli non-chat e
+  # prefissa gli id (vedi qwencloud-gw/gw.py). Il listing QwenCloud espone
+  # solo id/created/object/owned_by: il gateway inietta i metadati per-modello
+  # dai doc (context_length, max_output_tokens, supports_vision/video_input,
+  # reasoning_parameters.efforts).
   # model_info = tetto del gruppo; il contesto REALE per-modello arriva dal
-  # listing (_DYN_CTX); floor statico in CONTEXT_BY_PREFIX ("opencode/",
-  # 128000). NIENTE max_tokens/reasoning_effort di default (come
+  # listing (_DYN_CTX); floor statico in CONTEXT_BY_PREFIX ("qwencloud/",
+  # 1000000). NIENTE max_tokens/reasoning_effort di default (come
   # openrouter/*): il vocabolario dell'effort viene dal listing.
-  # La API key e' personale e va in config/config.yaml (gitignored).
-  # RICHIEDE SALDO sul workspace: senza credito ogni modello paid risponde
-  # 402 "Your balance is empty"; i "-free" rispondono 429 fuori da OpenCode.
-  - model_name: opencode/*
+  # La API key e' personale (sk-sp-... Token Plan) e va in config/config.yaml
+  # (gitignored).
+  - model_name: qwencloud/*
     litellm_params:
       model: openai/*
-      api_base: http://opencode-gw/inference/openai/v1
-      api_key: oc_sk-YOUR_OPENCODE_API_KEY
+      api_base: http://qwencloud-gw/compatible-mode/v1
+      api_key: sk-sp-YOUR_QWENCLOUD_TOKEN_PLAN_KEY
     model_info:
       mode: chat   # upstream chat-only: niente /responses nativa; /v1/responses passa dal bridge (reasoning_clamp)
-      max_input_tokens: 4194304
-      max_output_tokens: 131072
+      max_input_tokens: 1048576
+      max_output_tokens: 393216
 
   # --- Modelli Ollama Cloud (ollama.com): importati in automatico ---
   # Nome pubblico "ollama-cloud/<model>": il prefisso "-cloud" marca che sono

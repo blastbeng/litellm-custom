@@ -122,7 +122,7 @@ services:
         condition: service_started
       cloudflare-gw:
         condition: service_started
-      opencode-gw:
+      qwencloud-gw:
         condition: service_started
       # Seconda gate (Orange Pi 142): il container deve esistere prima di
       # litellm, altrimenti gli endpoint cheap/auto e embedding-model-cheap
@@ -388,29 +388,28 @@ services:
       retries: 3
       start_period: 120s
 
-  # Gateway OpenCode Console (opencode-gw/gw.py, DEDICATO). L'api OpenCode
-  # vive su /inference/openai/v1 (chat) e /inference/openai/v1/models
-  # (listing), ma litellm interroga sempre {host}/v1/models ignorando il path
-  # dell'api_base: su opencode.ai/v1/models il sito risponde 404 HTML. Il
-  # gateway serve UNA sola traduzione (il listing) e lascia passare chat/SSE
-  # inalterati, perche' in config l'api_base e' gia' il path nativo
-  # /inference/openai/v1. Oltre al path il listing va tradotto:
-  # - id prefissati "opencode/" (la capture della wildcard li riporta nativi)
-  # - filtro type=="chat" (2026-12-09: 85 chat su 116; image/video/
-  #   embedding/decision/realtime/transcription non sono instradabili da una
-  #   wildcard mode chat)
-  # - limit.context -> context_length (il clamp usa il contesto REALE
-  #   per-modello: senza, DEFAULT_CONTEXT 131072 e 400 sui modelli piccoli)
-  # - capabilities.reasoning.effort -> reasoning_parameters.efforts
-  # - modalities.input (MIME) -> supports_vision / supports_pdf_input /
-  #   supports_audio_input / supports_video_input
-  # - cache last-good del listing: un outage OpenCode non deve far sparire
+  # Gateway QwenCloud Token Plan (qwencloud-gw/gw.py, DEDICATO). L'api vive
+  # su token-plan.maas.qwencloudapi.com/compatible-mode/v1 (listing
+  # /compatible-mode/v1/models), ma litellm interroga sempre {host}/v1/models
+  # ignorando il path dell'api_base: su /v1/models QwenCloud risponde 404
+  # (verificato 2026-12-17). Il gateway serve UNA sola traduzione (il
+  # listing) e lascia passare chat/SSE inalterati, perche' in config
+  # l'api_base e' gia' il path nativo /compatible-mode/v1. Oltre al path il
+  # listing va tradotto:
+  # - id prefissati "qwencloud/" (la capture della wildcard li riporta nativi)
+  # - filtro dei modelli NON chat (2026-12-17: 16 chat su 25; image/video/
+  #   audio/tts/asr/realtime/happywan/wan e il decision-model restano fuori:
+  #   non sono instradabili da una wildcard mode chat)
+  # - metadati statici per-modello dai doc QwenCloud: il listing espone solo
+  #   id/created/object/owned_by, quindi il gateway inietta context_length
+  #   (il clamp usa il contesto REALE per-modello), max_output_tokens,
+  #   supports_vision/supports_video_input e reasoning_parameters.efforts
+  # - cache last-good del listing: un outage QwenCloud non deve far sparire
   #   TUTTI i modelli da litellm fino al refresh successivo.
   # Auth: la key vive in config/config.yaml e arriva qui come Authorization
-  # del client; sul LISTING viene tolta (MODELS_PUBLIC=1, default) perche' il
-  # catalogo pubblico e quello keyed sono identici (verificato 2026-12-09).
-  opencode-gw:
-    container_name: opencode-gw
+  # del client; sul listing viene INOLTRATA (QwenCloud risponde 401 senza).
+  qwencloud-gw:
+    container_name: qwencloud-gw
     mem_limit: 384m
     image: python:3.13-slim
     command: ["sh","-c","pip install --no-cache-dir httpx >/dev/null && python /app/gw.py"]
@@ -418,17 +417,17 @@ services:
       # store di sistema dell'immagine (come groq-gw/gemini-gw): gw.py usa
       # GW_CA solo se il file esiste
       GW_CA: /etc/ssl/certs/ca-certificates.crt
-      UPSTREAM: https://opencode.ai
-      ID_PREFIX: opencode/
+      UPSTREAM: https://token-plan.maas.qwencloudapi.com
+      ID_PREFIX: qwencloud/
       MODELS_CACHE_FILE: /cache/models.json
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
-      - ./opencode-gw/gw.py:/app/gw.py:ro
-      - ./opencode-gw/cache:/cache
+      - ./qwencloud-gw/gw.py:/app/gw.py:ro
+      - ./qwencloud-gw/cache:/cache
     restart: no
     # Healthcheck TCP (vedi openrouter-gw): il gateway vive di vita propria,
-    # opencode.ai no - un check HTTP sul listing dipenderebbe da upstream.
+    # QwenCloud no - un check HTTP sul listing dipenderebbe da upstream + auth.
     # start_period: "pip install httpx" prima di gw.py.
     healthcheck:
       test:
