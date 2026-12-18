@@ -85,6 +85,7 @@ self.fallbacks)):
   llama-swap sono CHAT e su una richiesta embedding risponderebbero 400)
 - local-model       -> [] (nessun fallback: small-model non e' piu' un
   gradino della catena - richiesta utente 2026-10-25)
+- moe-model         -> [] (modello locale autonomo, nessun fallback)
 - small-model       -> [] (modello autonomo, mai fallback - richiesta
   utente 2026-10-25)
 - embedding-model   -> ["embedding-model-cheap"] (richiesta utente 2026-11-25:
@@ -427,7 +428,7 @@ SYN_EMBED_FALLBACKS = ["embedding-model"]
 # spesso: le wildcard lo seguono DAL VIVO via check_provider_endpoint, quindi
 # un prefisso basta a coprire anche i modelli che verranno).
 # I modelli CHAT di llama-swap NON stanno sotto questo prefisso: restano
-# local-model / small-model / embedding-model, con le loro entry esplicite e
+# local-model / moe-model / small-model / embedding-model, con le loro entry esplicite e
 # i loro contesti. Quindi "llama-swap/" identifica UNIVOCAMENTE un media.
 # NESSUN FALLBACK (richiesta utente 2026-10-16): un target CHAT
 # su una richiesta immagine/audio risponderebbe 400 - hop inutile, e non
@@ -444,7 +445,9 @@ CONTEXT_BY_PREFIX = (
     # locali, ALLINEATI a /home/blast/.config/llama-swap/config.yaml su
     # 192.168.1.29. local-model: 196608 dal 2026-11-23 (Strata, RX 7800 XT:
     # --context 196608 --kv k8v4 --vram-reserve-mib 2048; 262144 fino al
-    # 2026-11-22, 229376 fino al 2026-11-23). small-model (llama-server,
+    # 2026-11-22, 229376 fino al 2026-11-23). moe-model (llama-server,
+    # Qwen4-35B-A3B MoE): 262144 dal listing llama-swap (context_length /
+    # context_window 262144, n_ctx 262144). small-model (llama-server,
     # RTX 3060 12GB): 65536 dal 2026-12-06 (prima 81920 e 98304 nello stesso
     # giorno; Q5_K_M + mmproj-f16 + draft DFlash, --cache-type-k/v q8_0, -ngl all,
     # --fit off; era 196608 con q4_0 dal 2026-11-23 al 2026-12-05). MISURATO 2026-11-20: 262144 NON
@@ -458,6 +461,7 @@ CONTEXT_BY_PREFIX = (
     # (est 148443 < 524288, _DYN_CTX vuoto al momento dell'incidente): la
     # tabella statica ora e' vera per-modello e non dipende dal daemon.
     ("local-model", 196608),
+    ("moe-model", 262144),
     ("small-model", 65536),
     # 142 (cheap stack): STESSO modello sul 142, ma llama-server gira con
     # "--ctx-size 4096 --parallel 1" -> 4096 token reali per richiesta.
@@ -554,6 +558,9 @@ EFFORTS_BY_MODEL = (
     # embedding: nessun reasoning_effort (lista VUOTA = parametro sempre
     # rimosso). Prima aveva un xhigh copiato per inerzia dagli entry chat.
     ("synthetic/hf:nomic-ai/nomic-embed-text-v1.5", ()),
+    # moe-model (llama-swap locale, Qwen4-35B-A3B MoE): il listing espone
+    # reasoning.supported_efforts = low/high/xhigh (medium/max non supportati).
+    ("moe-model", ("low", "high", "xhigh")),
     # NVIDIA Nemotron: non compare nel listing chat -> SCONOSCIUTO; il ramo
     # synthetic/ non inietta allora nulla (vale il default del modello).
     # Gemini (OpenAI-compat): verificato 2026-12-06 su gemini-2.5-flash,
@@ -683,7 +690,7 @@ COMPACTOR_MODELS = (
     # resta nel pool via listing.
 )
 # Modelli che NON compattano con se stessi (richiesta utente 2026-11-02):
-# local-model gira su llama-swap con UN SOLO slot di concorrenza (la seconda
+# local-model/moe-model girano su llama-swap con UN SOLO slot di concorrenza (la seconda
 # richiesta prende subito 429 "concurrency_limit"), quindi chiedergli di
 # riassumere la propria storia mentre la richiesta vera attende il turno
 # significa mettersi in coda dietro se stessi -> TimeoutError, 3 falli/10m,
@@ -691,8 +698,11 @@ COMPACTOR_MODELS = (
 # found"). La compattazione passa quindi a small-model: stesso llama-swap ma
 # processo/slot SEPARATO, quindi non aspetta lo slot di local-model.
 # Chiave = modello della richiesta, valore = compattatore che esegue B/T/T2/E.
+# moe-model e' un modello llama-swap locale come local-model: anche lui delega
+# a small-model (slot separato) per non mettersi in coda dietro se stesso.
 COMPACTOR_OVERRIDE = {
     "local-model": "small-model",
+    "moe-model": "small-model",
 }
 COMPACTOR_TIMEOUT_S = 45
 # Timeout per un compattatore DELEGATO (COMPACTOR_OVERRIDE): il locale che
@@ -790,7 +800,7 @@ def _model_tier(n):
     if ("free" in brand or brand == "ollama-cloud"
             or s == "openrouter/free"):
         return TIER_FREE
-    if s in ("small-model", "local-model", "embedding-model"):
+    if s in ("small-model", "local-model", "moe-model", "embedding-model"):
         return TIER_FREE
     low = s.lower()
     if any(p in low for p in CHEAP_PATTERNS):
@@ -962,7 +972,7 @@ def _worker_too_expensive(model):
     k3, ecc.'). Prezzo noto VINCE sul nome: un 'pro' gratis resta ammesso, un
     'flash' a $3/M e' escluso; nessun segnale di costo -> escluso."""
     s = str(model)
-    if s in ("small-model", "local-model", "embedding-model"):
+    if s in ("small-model", "local-model", "moe-model", "embedding-model"):
         return False                      # hardware locale: costo zero
     hint = _TIER_HINTS.get(s)
     if hint is not None and hint >= 0:    # prezzo del NOSTRO canale: autorevole
@@ -1169,6 +1179,32 @@ def _fetch_explicit_contexts(deployments):
                                  if isinstance(x, str) and str(x).strip())
                     if vals:
                         efforts = vals
+            # llama-swap/llama-server: reasoning.supported_efforts oppure
+            # reasoning_options[].values (stessa forma vista su moe-model).
+            if efforts is None:
+                rs = m.get("reasoning")
+                if isinstance(rs, dict):
+                    raw = rs.get("supported_efforts") or rs.get("efforts")
+                    if isinstance(raw, (list, tuple)):
+                        vals = tuple(str(x).strip().lower() for x in raw
+                                     if isinstance(x, str) and str(x).strip())
+                        if vals:
+                            efforts = vals
+            if efforts is None:
+                ro = m.get("reasoning_options")
+                if isinstance(ro, list):
+                    vals = []
+                    for opt in ro:
+                        if not isinstance(opt, dict):
+                            continue
+                        if str(opt.get("type") or "").lower() != "effort":
+                            continue
+                        raw = opt.get("values")
+                        if isinstance(raw, (list, tuple)):
+                            vals.extend(str(x).strip().lower() for x in raw
+                                        if isinstance(x, str) and str(x).strip())
+                    if vals:
+                        efforts = tuple(dict.fromkeys(vals))
             if ctx is None and price is None and efforts is None:
                 continue
             for name in names:
@@ -1945,6 +1981,9 @@ COMPACTOR_INPUT_TOKENS = {
     "small-model": 49152,
     # local-model: motore a 196608, il tetto storico sta ancora dentro.
     "local-model": 163840,
+    # moe-model: motore a 262144; si tiene lo stesso tetto conservativo di
+    # local-model (163840 = 20 x 8192) finche' non si misura il prefill reale.
+    "moe-model": 163840,
 }
 
 # T (split+compress della coda): la massa spesso e' nell'ultimo messaggio
@@ -3237,7 +3276,7 @@ class ReasoningClamp(CustomLogger):
 
         Percorso normale: e' il modello della richiesta stesso (richiesta
         utente 2026-10-28). Eccezione COMPACTOR_OVERRIDE: i modelli single-slot
-        di llama-swap (local-model) delegano a un ALTRO modello locale, perche'
+        di llama-swap (local-model, moe-model) delegano a un ALTRO modello locale, perche'
         compattare con se stessi su uno slot unico significa mettersi in coda
         dietro la richiesta e andare in TimeoutError (richiesta utente
         2026-11-02). Un override verso se stesso o vuoto vale come "nessun
@@ -3612,7 +3651,7 @@ class ReasoningClamp(CustomLogger):
         (richiesta utente 2026-10-28: niente piu' pool dinamico di modelli
         altrui - un chunk viene riassunto dallo stesso modello che il client
         ha chiamato), salvo COMPACTOR_OVERRIDE per i single-slot di llama-swap
-        (local-model -> small-model, richiesta utente 2026-11-02). Resta il
+        (local-model/moe-model -> small-model, richiesta utente 2026-11-02). Resta il
         budget di tempo WORKER_TIME_BUDGET_S: pool di
         UN elemento, quindi un solo tentativo per chunk; se fallisce si
         tengono i PARZIALI gia' prodotti (almeno un chunk riassunto =
@@ -4805,9 +4844,9 @@ class ReasoningClamp(CustomLogger):
             # DIRETTE; la semantic cache Redis non passa di qui (chiamata
             # interna senza kwargs) e usa router_settings.fallbacks.
             data["fallbacks"] = ["embedding-model-cheap"]
-        elif model == "local-model":
-            # nessun fallback (richiesta utente 2026-10-25: small-model non
-            # e' piu' un gradino della catena)
+        elif model in ("local-model", "moe-model"):
+            # nessun fallback (modello locale autonomo; richiesta utente
+            # 2026-10-25: small-model non e' piu' un gradino della catena)
             data["fallbacks"] = []
         elif model == SYN_SMALL_TEXT:
             # richiesta utente 2026-11-24: syn:small:TEXT parte da small-model

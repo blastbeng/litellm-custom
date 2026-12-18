@@ -43,7 +43,8 @@ model_list:
   # a 160k, bruciando ~250k token di contesto del client per niente.
 
   # --- Modelli locali (PC 192.168.1.29, llama-swap: una richiesta alla volta) ---
-  # local-model e' il modello principale; small-model e' un modello autonomo
+  # local-model e' il modello principale; moe-model e' un secondo chat locale
+  # autonomo (262144); small-model e' un modello autonomo
   # invocabile direttamente e come fallback e' solo il PRIMO target di
   # synthetic/syn:small:text (reasoning_clamp).
   # Se tutti sono occupi/spenti restituiscono l'errore (comportamento voluto).
@@ -89,6 +90,28 @@ model_list:
       # Deve restare il contesto VERO: reasoning_clamp dimensiona su questo
       # la cascata di compattazione.
       max_input_tokens: 196608
+      max_output_tokens: 131072
+      max_tokens: 131072
+
+
+  # --- Terzo modello locale (PC 192.168.1.29, llama-swap): modello autonomo ---
+  # Qwen4-35B-A3B MoE (abliterated) esposto da llama-swap come "moe-model":
+  # 262144 di contesto, vision (text+image->text), reasoning low/high/xhigh.
+  # Stessa gate di local-model; nessun fallback (modello autonomo).
+  - model_name: moe-model
+    litellm_params:
+      model: openai/moe-model
+      api_base: http://llama-gate/v1
+      api_key: dummy
+      timeout: 1800
+    model_info:
+      supports_vision: true
+      allowed_fails_policy: *backend_cooldown
+      cooldown_time: 45
+      id: local-moe-backend
+      # Contesto lato engine: 262144 (llama-swap listing: context_length /
+      # context_window 262144, n_ctx 262144). Allineato a CONTEXT_BY_PREFIX.
+      max_input_tokens: 262144
       max_output_tokens: 131072
       max_tokens: 131072
 
