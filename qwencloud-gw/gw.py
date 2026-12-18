@@ -16,12 +16,6 @@ Perche' esiste (verificato 2026-12-17 dal container litellm):
      la wildcard e' mode chat, quindi con FILTER=1 (default) restano fuori.
 4. Il listing richiede l'API key (401 senza): l'Authorization del client
    viene INOLTRATO anche su /models.
-5. I MEDIA Token Plan (image/video/tts, deployment espliciti con adapter
-   dashscope nativi) passano da qui in passthrough sui path nativi
-   /api/v1/services/... e /api/v1/tasks/...; sui GET viene tolto
-   X-DashScope-Async (l'adapter video lo manda anche sul polling e Token
-   Plan lo rifiuta con 403 "current user api does not support asynchronous
-   calls").
 
 Path: l'api_base in config e' http://qwencloud-gw/compatible-mode/v1, cosi'
 le chiamate chat (api_base + /chat/completions) passano INALTERATE. Solo il
@@ -46,11 +40,15 @@ Config via env:
   MODELS_CACHE      - "1" (default) = cache last-good del listing
   MODELS_CACHE_FILE - path del file cache (default /cache/models.json)
 """
+import base64
+import io
 import json
 import os
 import re
+import time
 
 import httpx
+from PIL import Image
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 UPSTREAM = os.environ.get(
@@ -62,6 +60,16 @@ CA = os.environ.get("GW_CA", "/data/ca-bundle.pem")
 FILTER = os.environ.get("FILTER", "1") == "1"
 MODELS_CACHE = os.environ.get("MODELS_CACHE", "1") == "1"
 CACHE_FILE = os.environ.get("MODELS_CACHE_FILE", "/cache/models.json")
+
+# Immagini inline (data URL) nelle chat: QwenCloud risponde 400 "Download
+# multimodal file timed out" quando l'immagine base64 supera ~1 MB (verificato
+# 2026-12-17: 2,17 MB -> timeout, 633 KB -> ok). Le screenshot dei tool
+# (1080x1920) vengono quindi ricodificate in JPEG piu' piccole prima dell'invio.
+IMAGE_MAX_B64 = int(os.environ.get("IMAGE_MAX_B64", "150000"))
+IMAGE_MAX_SIDE = int(os.environ.get("IMAGE_MAX_SIDE", "1024"))
+IMAGE_JPEG_QUALITY = int(os.environ.get("IMAGE_JPEG_QUALITY", "70"))
+
+_DATA_IMAGE_RE = re.compile(r"^data:(image/[a-zA-Z0-9.+-]+);base64,(.+)$", re.DOTALL)
 
 # path upstream del listing. Due route lo raggiungono: litellm (/v1/models,
 # host-only) e reasoning_clamp (_fetch_pattern_models, {api_base}/models).
@@ -201,6 +209,75 @@ def _save_cache(data: bytes):
         print(f"gw: cache save skip: {e}", flush=True)
 
 
+def _shrink_data_image(url: str):
+    """Ricodifica un data URL immagine troppo grande; ritorna (url, changed)."""
+    m = _DATA_IMAGE_RE.match(url) if isinstance(url, str) else None
+    if not m or len(m.group(2)) <= IMAGE_MAX_B64:
+        return url, False
+    try:
+        raw = base64.b64decode(m.group(2), validate=False)
+        im = Image.open(io.BytesIO(raw))
+        im.load()
+        if im.mode in ("RGBA", "LA", "P"):
+            bg = Image.new("RGB", im.size, (255, 255, 255))
+            rgba = im.convert("RGBA")
+            bg.paste(rgba, mask=rgba.split()[-1])
+            im = bg
+        elif im.mode != "RGB":
+            im = im.convert("RGB")
+        w, h = im.size
+        if max(w, h) > IMAGE_MAX_SIDE:
+            scale = IMAGE_MAX_SIDE / max(w, h)
+            im = im.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.LANCZOS)
+        data = b""
+        for quality in (IMAGE_JPEG_QUALITY, 75, 68, 60, 52):
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=quality, optimize=True)
+            data = buf.getvalue()
+            if len(base64.b64encode(data)) <= IMAGE_MAX_B64:
+                break
+        if not data:
+            return url, False
+        out_b64 = base64.b64encode(data).decode("ascii")
+        print(f"gw: image resize {len(m.group(2))} -> {len(out_b64)} b64 "
+              f"({w}x{h} -> {im.size[0]}x{im.size[1]})", flush=True)
+        return f"data:image/jpeg;base64,{out_b64}", True
+    except Exception as e:
+        print(f"gw: image resize skip: {type(e).__name__}: {e}", flush=True)
+        return url, False
+
+
+def _shrink_chat_images(body):
+    """Ridimensiona i data URL immagine dentro i messaggi di una chat completion."""
+    changed = False
+
+    def walk(node):
+        nonlocal changed
+        if isinstance(node, dict):
+            if "image_url" in node:
+                val = node["image_url"]
+                if isinstance(val, str):
+                    new, ch = _shrink_data_image(val)
+                    if ch:
+                        node["image_url"] = new
+                        changed = True
+                elif isinstance(val, dict) and isinstance(val.get("url"), str):
+                    new, ch = _shrink_data_image(val["url"])
+                    if ch:
+                        val = dict(val)
+                        val["url"] = new
+                        node["image_url"] = val
+                        changed = True
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk(body)
+    return changed
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -299,15 +376,17 @@ class Handler(BaseHTTPRequestHandler):
         clen = int(self.headers.get("Content-Length") or 0)
         if clen:
             body = self.rfile.read(clen)
+        if (method == "POST" and body and not models
+                and self.path.split("?", 1)[0].endswith("/chat/completions")):
+            try:
+                payload = json.loads(body)
+                if _shrink_chat_images(payload):
+                    body = json.dumps(payload).encode()
+            except Exception as e:
+                print(f"gw: chat body rewrite skip: {type(e).__name__}: {e}", flush=True)
         headers = self._upstream_headers(models=models)
-        if method == "GET":
-            # l'adapter video di litellm aggiunge X-DashScope-Async: enable a
-            # OGNI chiamata, anche al polling GET /api/v1/tasks/{id}; Token
-            # Plan rifiuta quel header sul polling con 403 AccessDenied
-            # ("current user api does not support asynchronous calls"). Il
-            # polling e' sincrono: l'header va tolto solo sui GET.
-            headers = {k: v for k, v in headers.items()
-                       if k.lower() != "x-dashscope-async"}
+        if body is not None:
+            headers = {k: v for k, v in headers.items() if k.lower() != "content-length"}
         try:
             if models:
                 try:
@@ -331,17 +410,39 @@ class Handler(BaseHTTPRequestHandler):
                 msg = json.dumps({"error": {"message": "qwencloud-gw: models upstream unavailable"}}).encode()
                 self._send(502, {"Content-Type": "application/json"}, msg)
                 return
-            # passthrough con streaming (SSE compreso): body delimitato da close
-            with client.stream(method, target, content=body, headers=headers) as r:
-                self.send_response(r.status_code)
-                for k, v in r.headers.items():
-                    if k.lower() not in ("content-length", "transfer-encoding", "connection"):
-                        self.send_header(k, v)
-                self.send_header("Connection", "close")
-                self.end_headers()
-                for chunk in r.iter_raw():
-                    if chunk:
-                        self.wfile.write(chunk)
+            # passthrough con streaming (SSE compreso): body delimitato da close.
+            # QwenCloud risponde a volte 400 "Download multimodal file timed out"
+            # (errore transitorio dell'ingestione media, anche con immagini
+            # piccole): si ritenta la stessa richiesta prima di propagare l'errore.
+            retry_tokens = b"Download multimodal file timed out"
+            for attempt in range(1, 4):
+                try:
+                    with client.stream(method, target, content=body, headers=headers) as r:
+                        if r.status_code == 400:
+                            r.read()
+                            raw = r.content
+                            if attempt < 3 and retry_tokens in raw:
+                                print(f"gw: retry {attempt}/3 dopo timeout multimodale upstream", flush=True)
+                                time.sleep(1.5)
+                                continue
+                            self._send(r.status_code, r.headers, raw)
+                            return
+                        self.send_response(r.status_code)
+                        for k, v in r.headers.items():
+                            if k.lower() not in ("content-length", "transfer-encoding", "connection"):
+                                self.send_header(k, v)
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        for chunk in r.iter_raw():
+                            if chunk:
+                                self.wfile.write(chunk)
+                        return
+                except Exception as e:
+                    if attempt < 3:
+                        print(f"gw: retry {attempt}/3 dopo errore upstream: {type(e).__name__}: {e}", flush=True)
+                        time.sleep(1.5)
+                        continue
+                    raise
         except Exception as e:
             msg = json.dumps({"error": {"message": f"qwencloud-gw: {type(e).__name__}: {e}"}}).encode()
             self._send(502, {"Content-Type": "application/json"}, msg)

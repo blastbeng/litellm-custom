@@ -464,17 +464,6 @@ SYN_EMBED_FALLBACKS = ["embedding-model"]
 # client cosi' com'e'.
 LLAMA_SWAP_MEDIA_PREFIX = "llama-swap/"
 
-# MEDIA QwenCloud Token Plan (deployment espliciti, adapter dashscope nativi):
-# image (giochi + edit), video e tts. NESSUN fallback e MAI operai della
-# cascata, stessa regola dei media llama-swap: un modello chat su una
-# richiesta media risponderebbe 400. I prefissi pubblici sono i tre namespace
-# qwencloud-image/ , qwencloud-video/ , qwencloud-tts/ (il chat e' qwencloud/).
-QWENCLOUD_MEDIA_PREFIXES = (
-    "qwencloud-image/",
-    "qwencloud-video/",
-    "qwencloud-tts/",
-)
-
 # --- contesti (model_info.max_input_tokens di config.yaml) ---
 # Serve la mappa QUI perche' i modelli sono wildcard/custom:
 # litellm.get_max_tokens("local-model") fallisce ("isn't mapped yet") e il
@@ -899,38 +888,6 @@ def _register_hybrid_listing():
 
 
 _register_hybrid_listing()
-
-
-def _register_happywan_pricing():
-    """Pubblica i tier di risoluzione di happywan nel cost map.
-
-    Il cost map bundled di litellm ha una entry per dashscope/happywan senza
-    prezzi per-tier: l'adapter DashScope video la legge come "nessun tier
-    offerto" e RIFIUTA parameters.resolution (es. 720P). I prezzi su
-    litellm_params del deployment vengono azzerati dalla registrazione
-    condivisa del backend; register_model invece scrive direttamente nel cost
-    map (persist_across_reloads=True). Stessi valori del deployment in
-    config.yaml (USD/sec output, docs.qwencloud.com/models/happywan:
-    480P / 720P / 1080P).
-    """
-    try:
-        import litellm as _litellm
-
-        _litellm.register_model({
-            "dashscope/happywan": {
-                "litellm_provider": "dashscope",
-                "mode": "video_generation",
-                "output_cost_per_second_480p": 0.041256,
-                "output_cost_per_second_720p": 0.082513,
-                "output_cost_per_second": 0.165025,
-            }
-        })
-    except Exception as _err:      # mai bloccare l'import della callback
-        print(f"[reasoning_clamp] register_model(dashscope/happywan) fallita: "
-              f"{type(_err).__name__}: {_err}", flush=True)
-
-
-_register_happywan_pricing()
 MIN_OUTPUT_TOKENS = 1024  # sotto questo una risposta reasoning non e' utile
 SAFETY_MARGIN = 1024      # margine per l'errore della stima
 # F-EVIT: ultima spiaggia prima del 413 - se il PROMPT da solo ci sta
@@ -4065,8 +4022,7 @@ class ReasoningClamp(CustomLogger):
             # Il prefisso "llama-swap/" li identifica tutti (i CHAT di
             # llama-swap hanno nomi senza prefisso). Vedi
             # LLAMA_SWAP_MEDIA_PREFIX.
-            if n.startswith(LLAMA_SWAP_MEDIA_PREFIX) or n.startswith(
-                    QWENCLOUD_MEDIA_PREFIXES):
+            if n.startswith(LLAMA_SWAP_MEDIA_PREFIX):
                 return False
             # MAI un modello costoso come operario (utente 2026-10-07: il
             # prezzo comprime, non il flagship): escluso, non demotato.
@@ -5420,8 +5376,7 @@ class ReasoningClamp(CustomLogger):
             # syn:small:vision, embedding nomic) restano le uniche catene
             # synthetic/* esistenti.
             data["fallbacks"] = []
-        elif model.startswith(LLAMA_SWAP_MEDIA_PREFIX) or model.startswith(
-                QWENCLOUD_MEDIA_PREFIXES):
+        elif model.startswith(LLAMA_SWAP_MEDIA_PREFIX):
             # richiesta utente 2026-10-16: i MEDIA di llama-swap (img-*,
             # vid-*, tts-*, music-*) NON hanno MAI un fallback. Il ramo sta
             # PRIMA della catch-all finale: senza di esso i media
@@ -5835,8 +5790,7 @@ class ReasoningClamp(CustomLogger):
                     continue
                 if any(b in n.lower() for b in NON_CHAT_WORKER_SUBSTRINGS):
                     continue
-                if n.startswith(LLAMA_SWAP_MEDIA_PREFIX) or n.startswith(
-                        QWENCLOUD_MEDIA_PREFIXES):
+                if n.startswith(LLAMA_SWAP_MEDIA_PREFIX):
                     continue
                 if n.startswith("openrouter/") and not (
                         n == "openrouter/free" or n.endswith(":free")):

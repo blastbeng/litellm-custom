@@ -50,7 +50,7 @@ del contesto ora la fa **headroom** dentro litellm (vedi sotto).
 | `openrouter-gw` | `openrouter-gw/gw.py` | OpenRouter listing: path `/v1/*`→`/api/v1/*` + id prefix `openrouter/` |
 | `groq-gw`, `gemini-gw` | `provider-gw/gw.py` (generic) | listing with `ID_PREFIX`, `PATH_PRE`, last-good cache |
 | `cloudflare-gw` | `cloudflare-gw/gw.py` (dedicated) | Workers AI listing from the REST search endpoint, rewritten as OpenAI `/v1/models`: id prefix `cloudflare/`, property mapping (`context_length`, `pricing`, `reasoning_parameters`), free-plan / deprecated / `-lora` filters, last-good cache |
-| `qwencloud-gw` | `qwencloud-gw/gw.py` (dedicated) | QwenCloud Token Plan gateway: chat listing `*/models`→`/compatible-mode/v1/models` (id prefix `qwencloud/`, static metadata, non-chat filter, last-good cache, Authorization forwarded) **and passthrough for native media endpoints** (`/api/v1/services/aigc/...`, `/api/v1/tasks/...`, TTS); strips `X-DashScope-Async` from GET (Token Plan rejects it on polling) |
+| `qwencloud-gw` | `qwencloud-gw/gw.py` (dedicated) | QwenCloud Token Plan listing: `*/models`→`/compatible-mode/v1/models`, id prefix `qwencloud/`, static per-model metadata from QwenCloud docs (`context_length`, `max_output_tokens`, `supports_vision`/`supports_video_input`, `reasoning_parameters.efforts`), non-chat filter (image/video/audio/tts/asr/realtime/wan/happywan/decision-model), last-good cache; Authorization forwarded (listing requires the key). Chat/SSE pass through untouched (api_base is already the native path) |
 | `reasoning_clamp.py` | litellm callback | `reasoning_effort` policy (no injected default, `x-litellm-reasoning-effort`/`x-reasoning-effort` header wins over the body, per-provider normalization) + fallback policy + semantic-cache opt-in (`Cache-Control`) |
 | `headroom_callback.py` | litellm callback | `HeadroomUserClamp` (headroom-ai): comprime **in-process** tool output e messaggi utente strutturati (JSON/CSV) con `compress_user_messages=True`, fail-open (un errore logga un warning e la richiesta prosegue invariata). Tre strati limitano la perdita dei tool output (2026-11-19): (1) gli ultimi `HR_PROTECT_LAST` messaggi (default 6) restano verbatim — il tool output che l'agente sta leggendo e' sempre integro; (2) i tool di lettura (`*file_read*`, `*grep*`, `*glob*`, …) sono esclusi dal path lossy perché AiderDesk manda nomi qualificati (`power---file_read`) che i default upstream non matchano; (3) i messaggi `user` che sembrano dump di log restano protetti (`ProtectRecentAndLogs`). **Quarto strato (2026-11-24): regime scelto per richiesta.** Riprodotto in container su un trascritto agentico di 12 turni (34 993 token di log nei tool output): il regime upstream lo riduceva a 3 742 token (-89 %) sostituendo 11 tool output su 12 con `[N lines omitted … hash=…]`, e i tre strati coprivano solo ~1,5 turni. Ora le richieste **agentiche** (`tools`/`functions` nel body, oppure storia con `role: tool`, `tool_calls`, `function_call`, o Responses `function_call_output`) usano `mode="agent"` di headroom (lossless con `verify_lossless`: nessun marcatore, nessuna rimozione — misurato: stesso trascritto 34 993 → 34 993, e in questo stack headroom comprimeva *solo* dump di log e array JSON, quindi il regime lossless costa ~0); le altre (chat, log analysis, RAG) tengono il regime lossy di prima con `compress_user_messages=True`. Override: header `x-headroom-mode: off / lossless / lossy`, poi `HR_MODE` (globale), poi `HR_AGENT_MODE` (default `lossless`). Ogni richiesta lascia una riga `[headroom] <mode> <model>: N -> M tok` (prima non c'era **nessuna** riga headroom, quindi non si distingueva "non comprime" da "fallisce in silenzio"). Prosa e codice restano intatti e **Kompress/ML non e' installato** (nessuna AI locale). litellm 1.109 rifiuta il path alla classe (serve un'istanza, come `rclamp`) e invoca l'hook solo se `async_pre_call_hook` e' definito nella classe concreta: per questo la sottoclasse lo ri-dichiara. Senza `transformers` il callback registra la **stima** come backend tokenizer HuggingFace (`_force_estimation_without_transformers`): headroom 0.41.0 importa `transformers` fuori dal `try` e per i modelli qwen/deepseek/llama l'eccezione annullava l'intera compressione ("Compression failed … No module named 'transformers'") |
 | `Dockerfile.litellm` | build di `litellm-headroom:local` | litellm upstream **+ headroom-ai** nel venv `/app/.venv`. litellm resta pinnato alla versione del base image (headroom-ai lo aggiornerebbe: senza constraint pip passa 1.109.0 → 1.109.1). Buildata da `manage-docker` (e a mano con `docker compose build litellm`) |
@@ -202,40 +202,6 @@ be proxied by the generic gateway. Reasons, all verified on 2026-12-17:
   values return `invalid_parameter_error`. `reasoning_clamp` normalizes on
   `_DYN_EFFORTS` and **removes** the parameter for models known from the
   listing with no vocabulary.
-
-#### Media generation (explicit deployments, native DashScope adapters)
-
-Token Plan media does **not** live on `/compatible-mode/v1` and is not exposed
-by the chat wildcard (`FILTER=1` drops it). Six **explicit** deployments use
-litellm's native `dashscope/*` adapters — no media wildcard, because the
-`dashscope` provider expands wildcards from litellm's bundled catalogue and
-ignores `api_base` (would list ~87 bogus names). All calls go through
-`qwencloud-gw` as a passthrough:
-
-| Public name | Native endpoint (Token Plan) | litellm route |
-|---|---|---|
-| `qwencloud-image/qwen-image-3.0-pro` | `/api/v1/services/aigc/multimodal-generation/generation` | `/v1/images/generations` and `/v1/images/edits` (the same endpoint; edit passes the source image in `input.messages`) |
-| `qwencloud-image/wan2.7-image`, `qwencloud-image/wan2.7-image-pro` | same | `/v1/images/generations` |
-| `qwencloud-video/wan3.0-video`, `qwencloud-video/happywan` | `/api/v1/services/aigc/video-generation/video-synthesis` + `/api/v1/tasks/{id}` polling | `/v1/videos`, `/v1/videos/{id}`, `/v1/videos/{id}/content` |
-| `qwencloud-tts/qwen-audio-3.0-tts-plus` | `/api/v1/services/audio/tts/SpeechSynthesizer` | `/v1/audio/speech` |
-
-- `api_base` for image is the full native URL (the DashScope image adapter
-  uses it verbatim); for video and TTS it is `http://qwencloud-gw` (the adapter
-  appends the native path). Auth is the same `sk-sp-...` Token Plan key.
-- **Gateway quirk (verified 2026-12-17):** the DashScope video adapter sends
-  `X-DashScope-Async: enable` on every call, including the status polling
-  `GET /api/v1/tasks/{id}`; Token Plan rejects that header on a GET with
-  **403 `AccessDenied: current user api does not support asynchronous calls`**.
-  `qwencloud-gw` strips `X-DashScope-Async` from GET requests (the create POST
-  still carries it).
-- `happywan` resolution cannot be overridden through litellm: its cost-map row
-  has no resolution tiers, so the adapter rejects `resolution`; omitting it
-  uses the upstream default (1080P).
-- `reasoning_clamp` treats `qwencloud-image/`, `qwencloud-video/` and
-  `qwencloud-tts/` as media: **no fallback** and never cascade workers.
-- Tests (2026-12-17): TTS MP3 2.3s; `qwen-image-3.0-pro` generation 30s and
-  edit 60s; `wan2.7-image`/`-pro` 14/39s; `wan3.0-video` (480P, 2s) and
-  `happywan` (2s) create/poll/download MP4 OK.
 
 ### Quota notices served as a 200
 
@@ -485,10 +451,8 @@ endpoint with no fallback. See *Hybrid cheap model* below.
   **worker pool** (`_worker_pool`), where their local-hardware tier would
   otherwise rank them first as compression workers.
 - **Everything else** (`groq/*`, `gemini/*`, `cloudflare/*`, `qwencloud/*`,
-  `qwencloud-image/*`, `qwencloud-video/*`, `qwencloud-tts/*`,
   `openrouter/*`, `openrouter/free`, `ollama-cloud/*`, and any future prefix)
-  → **no fallback** (the three qwencloud media prefixes are also excluded
-  from the cascade worker pool).
+  → **no fallback**.
 
 ⚠️ Fallback keys in litellm do **not** support wildcards
 (`get_fallback_model_group`: exact match / provider-stripped / `"*"` only),
@@ -1432,7 +1396,7 @@ docker-compose.yml
 reasoning_clamp.py        # litellm callback (reasoning + fallbacks + clamp + overflow cascade)
 llama-gate/gate.py
 openrouter-gw/gw.py
-qwencloud-gw/gw.py        # QwenCloud Token Plan gateway (chat listing rewrite + metadata + filter + cache; media passthrough)
+qwencloud-gw/gw.py        # QwenCloud Token Plan gateway (listing rewrite + metadata + chat filter + cache)
 cloudflare-gw/gw.py       # Workers AI gateway (REST listing -> /v1/models, filters, cache)
 provider-gw/gw.py         # generic gateway (ID_PREFIX / PATH_PRE / cache)
 .env                      # POSTGRES_PASSWORD + UI_USERNAME/UI_PASSWORD — NOT committed

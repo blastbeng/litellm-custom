@@ -45,13 +45,6 @@ services:
       # openrouter/free. Con questo flag la rotta Anthropic passa da
       # chat/completions, che tutti gli upstream qui supportano.
       LITELLM_USE_CHAT_COMPLETIONS_URL_FOR_ANTHROPIC_MESSAGES: "True"
-      # Cost map bundled (NON scaricare la mappa remota GitHub): la mappa
-      # remota (2026-12-17) contiene dashscope/happywan con i tier di
-      # risoluzione a null, e l'adapter video DashScope rifiuta "resolution"
-      # quando il modello e' mappato ma senza prezzi per-tier. La mappa
-      # bundled non ha happywan -> i tier li fornisce il deployment tramite
-      # litellm_params (output_cost_per_second_480p/720p/output_cost_per_second).
-      LITELLM_LOCAL_MODEL_COST_MAP: "True"
       # reasoning_clamp A1/A3 (2026-11-30): il clamp conta il prompt col
       # tokenizer del MOTORE, non con tiktoken. tiktoken (cl100k) sovrastima del
       # 2-5% il tokenizer di llama.cpp su questo contenuto (misurato su un SERP
@@ -415,16 +408,11 @@ services:
   #   TUTTI i modelli da litellm fino al refresh successivo.
   # Auth: la key vive in config/config.yaml e arriva qui come Authorization
   # del client; sul listing viene INOLTRATA (QwenCloud risponde 401 senza).
-  # MEDIA: le chiamate image/video/tts (deployment espliciti con adapter
-  # dashscope nativi in config.yaml) passano di qui in passthrough sui path
-  # nativi /api/v1/services/... e /api/v1/tasks/...; sui GET il gw toglie
-  # X-DashScope-Async (l'adapter video lo manda anche sul polling e Token
-  # Plan risponde 403).
   qwencloud-gw:
     container_name: qwencloud-gw
     mem_limit: 384m
     image: python:3.13-slim
-    command: ["sh","-c","pip install --no-cache-dir httpx >/dev/null && python /app/gw.py"]
+    command: ["sh","-c","pip install --no-cache-dir httpx pillow >/dev/null && python /app/gw.py"]
     environment:
       # store di sistema dell'immagine (come groq-gw/gemini-gw): gw.py usa
       # GW_CA solo se il file esiste
