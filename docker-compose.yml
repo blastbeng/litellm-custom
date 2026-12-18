@@ -45,16 +45,12 @@ services:
       # openrouter/free. Con questo flag la rotta Anthropic passa da
       # chat/completions, che tutti gli upstream qui supportano.
       LITELLM_USE_CHAT_COMPLETIONS_URL_FOR_ANTHROPIC_MESSAGES: "True"
-      # reasoning_clamp A1/A3 (2026-11-30): il clamp conta il prompt col
-      # tokenizer del MOTORE, non con tiktoken. tiktoken (cl100k) sovrastima del
-      # 2-5% il tokenizer di llama.cpp su questo contenuto (misurato su un SERP
-      # reale: 634 vs 603), e su una finestra da 16 384 quei ~800 token sono la
-      # differenza fra "la richiesta parte" e HTTP 413 - l'incidente del 30/11
-      # su cheap/auto, dove il corpo pesava ~15 300 token reali e il clamp lo
-      # rifiutava a 15 590 stimati. La URL e' il /tokenize del llm-router
-      # (llama-gate-cheap -> :10000 -> llama-swap -> llama.cpp); il prefisso
-      # limita l'attivazione a questo stack. Vuoti = comportamento precedente.
-      REASONING_CLAMP_TOKENIZE_URL: "http://llama-gate-cheap/tokenize"
+      # reasoning_clamp A1/A3: il conteggio col tokenizer del MOTORE richiede
+      # un endpoint /tokenize, che il vecchio llm-router esponeva su :10000.
+      # Dal 2026-12-18 lo stack e' solo llama-swap su :10001 e quel path
+      # risponde 404: si torna allo stimatore di fallback (tiktoken/ratio).
+      # Vuoto = stimatore di fallback.
+      REASONING_CLAMP_TOKENIZE_URL: ""
       REASONING_CLAMP_TOKENIZE_PREFIXES: "cheap/"
       REASONING_CLAMP_TOKENIZE_TIMEOUT_S: "3"
       # P: ultimo livello prima del 413 sul ramo agentico - tool result vecchi
@@ -540,18 +536,16 @@ services:
       start_period: 30s
 
   # Seconda gate TCP (stesso gate.py, env-driven) verso il "cheap stack" sul
-  # Orange Pi Zero 3W 192.168.1.142: llm-router su :10000 (orchestratore
-  # OpenAI-compatible che a sua volta pilota llama-swap su :10001).
-  # Perche' il 10000 e non il 10001: e' l'unico endpoint che espone
-  # l'orchestratore sintetico "auto" (l'UNICO nome pubblico del 142 in
-  # litellm: cheap/auto) E la lista COMPLETA dei modelli di llama-swap
-  # (llm-router inoltra /v1/models + "auto"): reasoning_clamp usa quel
-  # listing per il contesto reale (_DYN_CTX) e model_info lo dichiara.
+  # Orange Pi Zero 3W 192.168.1.142: llama-swap su :10001 (dal 2026-12-18 non
+  # c'e' piu' llm-router; llama-swap espone direttamente solo i due id
+  # auto + embedding-model, che sono gli unici nomi pubblici di litellm:
+  # cheap/auto e embedding-model-cheap).
+  # Il listing /v1/models di llama-swap viene letto da reasoning_clamp per il
+  # contesto reale (_DYN_CTX) e model_info lo dichiara.
   # Host sempre acceso (24/7) ma su rete domestica: stessa semantica della
   # gate gemella -> host irraggiungibile = 503 in ~2s, host acceso = tubo
   # trasparente (HTTP e SSE) con il timeout lungo di litellm.
-  # GATE_TLS=0: llm-router parla HTTP in chiaro (stdlib http.server), il
-  # probe TLS di "auto" sarebbe un handshake fallito a ogni richiesta.
+  # GATE_TLS=0: llama-swap parla HTTP in chiaro.
   # GATE_LABEL: il 503 nomina QUESTO host (con due gate "blastpc" mentirebbe).
   llama-gate-cheap:
     container_name: llama-gate-cheap
@@ -560,7 +554,7 @@ services:
     command: ["python", "/app/gate.py"]
     environment:
       GATE_UP_HOST: "192.168.1.142"
-      GATE_UP_PORT: "10000"
+      GATE_UP_PORT: "10001"
       GATE_TLS: "0"
       GATE_LABEL: "orange-pi-142 (cheap-llm-stack)"
     volumes:

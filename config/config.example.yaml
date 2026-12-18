@@ -187,7 +187,7 @@ model_list:
   # Contesto 4096, identico al 29 (anche li' --ctx-size 4096 dal 2026-11-25;
   # sul 142 con --parallel 1). Il cap della semantic cache
   # (semantic_cache_embedding_max_input_tokens: 2560) resta sotto entrambi.
-  # Due hop (llama-gate-cheap -> llm-router:10000 -> llama-swap:10001).
+  # Un hop (llama-gate-cheap -> llama-swap:10001): l'id nativo e' embedding-model.
   - model_name: embedding-model-cheap
     litellm_params:
       model: openai/embedding-model
@@ -280,46 +280,35 @@ model_list:
       # (audiocpp_server: musica/canzoni via /v1/audio/speech)
       mode: audio_speech
 
-  # --- Orchestratore del "cheap stack" (Orange Pi Zero 3W, 192.168.1.142) ---
-  # L'Ollama LOCALE del PC e' stato RIMOSSO del tutto il 2026-11-25 (servizi
-  # ollama-gate/ollama-gw eliminati, wildcard ollama/* eliminata): l'unico
-  # Ollama che resta e' "ollama-cloud/*" (ollama.com, provider cloud).
-  # Da qui passa UN SOLO modello (richiesta utente 2026-11-30): l'orchestratore
-  # "auto" di llm-router (:10000, vedi llama-gate-cheap in docker-compose.yml),
-  # che a sua volta guida llama-swap (:10001) e sceglie il modello nativo
-  # adatto alla richiesta. La vecchia wildcard "cheap/*" e' stata RIMOSSA: i
-  # modelli nativi del 142 (chat/deep/extract/rag/tool/vision e gli alias
-  # router/bolt) NON sono piu' nomi pubblici di litellm. Il listing di
-  # GET /v1/models non genera piu' modelli (entry ESPLICITA, non wildcard):
-  # serve solo a reasoning_clamp per il contesto reale (_DYN_CTX) e la
-  # capacita' vision.
-  # L'embedding ha la sua entry esplicita embedding-model-cheap qui sopra
-  # (nome stabile per il fallback della semantic cache) e non passa da qui.
-  # NESSUN FALLBACK statico (richiesta utente 2026-11-25): endpoint
-  # aggiuntivo, endpoint grezzo del 142: nessun fallback.
-  # Contesto: 16384 dichiarati da llm-router per "auto", esposti in
-  # model_info.max_input_tokens e riletti DAL VIVO dal listing (_DYN_CTX, che
-  # ha la precedenza); floor statico nella voce "cheap/" di CONTEXT_BY_PREFIX.
+  # --- Stack minimale del 142 (Orange Pi Zero 3W) ---
+  # Dal 2026-12-18 il 142 non ha piu' llm-router: llama-swap su :10001 espone
+  # esattamente due id, `auto` (Moon-Beam-8B-A1B Q4_K_M, on demand, ttl 300 s)
+  # e `embedding-model` (Qwen3-Embedding-0.6B, sempre residente). Per litellm
+  # resta UN solo nome chat pubblico, cheap/auto; l'embedding ha la sua entry
+  # esplicita embedding-model-cheap qui sopra.
+  # Nessun FALLBACK statico: endpoint AGGIUNTIVO, endpoint grezzo del 142.
+  # Contesto: llama-swap dichiara 32768 token per "auto"; il valore e' esposto
+  # in model_info.max_input_tokens e viene comunque riletto DAL VIVO dal listing
+  # (_DYN_CTX in reasoning_clamp, che ha la precedenza). Floor statico: voce
+  # "cheap/" di CONTEXT_BY_PREFIX.
   - model_name: cheap/auto
     litellm_params:
-      # "auto" e' un magic-id di llm-router (orchestratore), non un modello di
-      # llama-swap: litellm inoltra model="auto" all'upstream.
+      # litellm inoltra model="auto" direttamente a llama-swap.
       model: openai/auto
       api_base: http://llama-gate-cheap/v1
+      # llama-swap non richiede auth: chiave fittizia (una api_key vuota
+      # farebbe fallire la validazione di litellm)
       api_key: dummy
-      # Host 24/7 su rete domestica: host irraggiungibile -> la gate 503a
-      # in ~2s; host acceso -> inferenza piccola ma lenta, stesso tetto.
-      timeout: 1800
+      # 3600 allineato a OpenWebUI (AIOHTTP_CLIENT_TIMEOUT): cold load del
+      # modello su microSD + prefill lungo possono superare i 900 s.
+      timeout: 3600
     model_info:
       mode: chat   # upstream chat-only: niente /responses nativa; /v1/responses passa dal bridge (reasoning_clamp)
-      # Contesto REALE dell'orchestratore (listing del 142: auto = 16384).
-      # Nessun supports_vision: il flag non serve a instradare e il modello
-      # effettivo dietro "auto" cambia.
-      # 16384 = contesto REALE (listing del 142); max_output_tokens a meta'
-      # finestra, cosi' un client che chiede il massimo lascia spazio al
-      # prompt (senza, litellm lo specchierebbe sull'input).
-      max_input_tokens: 16384
-      max_output_tokens: 8192
+      # Contesto REALE di llama-swap (--ctx-size 32768 in config.yaml).
+      # max_output_tokens = meta' finestra: _clamp_output in reasoning_clamp
+      # riduce per-request a "contesto - prompt".
+      max_input_tokens: 32768
+      max_output_tokens: 16384
 
   # --- Modelli synthetic.new: ENTRY ESPLICITE (2026-10-06) ---
   # Direttiva utente: litellm deve SEMPRE esporre il contesto corretto per

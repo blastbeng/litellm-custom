@@ -1,9 +1,9 @@
-"""Gate TCP verso un upstream HTTP (llama-swap / llm-router).
+"""Gate TCP verso un upstream HTTP (llama-swap).
 
 Nata per llama-swap su blastpc (192.168.1.29:11435); lo stesso script serve
 ogni upstream grazie alle env (GATE_UP_HOST/GATE_UP_PORT/GATE_TLS/GATE_LABEL):
 - llama-swap blastpc        -> llama-gate       (11435)
-- llm-router Orange Pi 142  -> llama-gate-cheap (10000)
+- llama-swap Orange Pi 142  -> llama-gate-cheap (10001)
 Una gate e' un tubo 1:1 con UN upstream: due host = due container dello
 stesso script (non esiste un gate multi-upstream).
 

@@ -492,14 +492,11 @@ CONTEXT_BY_PREFIX = (
     ("synthetic/hf:nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-NVFP4", 262144),
     ("synthetic/hf:nomic-ai/nomic-embed-text-v1.5", 8192),
     ("synthetic/", 131072),  # floor per id synthetic NON in tabella
-    # Cheap stack del 142: dal 2026-11-30 l'UNICO nome pubblico e' cheap/auto
-    # (la wildcard cheap/* e' stata rimossa). "auto" e' l'orchestratore di
-    # llm-router: il listing del 142 gli dichiara 16384 token, che e' anche
-    # il valore di model_info.max_input_tokens in config.yaml. Questo entry
-    # resta il floor STATICO (ultima spiaggia: listing e /v1/models
-    # irraggiungibili); il valore REALE arriva da _DYN_CTX (listing letto dal
-    # thread daemon) e vince sempre su questo.
-    ("cheap/", 16384),
+    # Cheap stack del 142: dal 2026-12-18 l'UNICO nome pubblico e' cheap/auto,
+    # servito direttamente da llama-swap (:10001) con --ctx-size 32768. Questo
+    # entry resta il floor STATICO (ultima spiaggia: listing e /v1/models
+    # irraggiungibili); il valore REALE arriva da _DYN_CTX e vince sempre.
+    ("cheap/", 32768),
     ("ollama-cloud/", 262144),
     ("openrouter/", 262144),
     # NOTA ordine: gli entry specifici PRIMA del prefisso generico "groq/"
@@ -4999,7 +4996,7 @@ class ReasoningClamp(CustomLogger):
                                     '/openai/v1/responses'"
           - gateway openai-compat (openrouter/groq/gemini/cloudflare/ollama)
                                  -> la stessa 404, rimbalzata dal gw
-          - llm-router (cheap)   -> idem
+          - llama-swap (cheap)   -> idem
         Con ``model_info.mode: chat`` in config la 404 resta: era l'errore che
         vedeva AiderDesk, e ogni hop della catena (membro, ripieghi, riserve
         free) moriva con lo stesso 404, quindi la richiesta finiva sull'ultima
