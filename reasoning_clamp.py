@@ -41,10 +41,6 @@ nulla (openrouter/*, ollama-cloud/*) il valore passa INALTERATO.
   supportato upstream e' invalid_parameter_error secco. Modelli senza lista
   -> parametro rimosso, quelli non ancora letti dal listing -> valore
   inalterato.
-- hybrid-model / hybrid-small-model : il membro si scopre DOPO questo hook,
-  quindi il valore viaggia nel metadata e viene normalizzato dal
-  async_pre_call_deployment_hook sul modello CONCRETO di ogni hop (retry e
-  fallback compresi).
 
 POLICY FALLBACK per-modello (richiesta utente 2026-10-02, wildcard-safe):
 le chiavi dei fallback in config.yaml NON supportano wildcard (litellm
@@ -59,11 +55,8 @@ self.fallbacks)):
   dell'upstream arriva al client.
   SUPERATA IN PARTE il 2026-11-24 (richiesta utente: "we use just small-model
   from llama-swap"): small-model torna a essere il gradino LOCALE di
-  syn:small:text/vision (SYN_SMALL_*_FALLBACKS) e secondo hop di
-  hybrid-small (HYBRID_SMALL_CHAIN_TEXT/VISION), al posto del vecchio
-  gemello servito dall'Ollama locale, rimosso da tutto lo stack.
-  Il 2026-12-06 (richiesta utente) esce invece definitivamente da
-  hybrid-model: non e' ne' membro ne' gradino della catena. Le richieste
+  syn:small:text/vision (SYN_SMALL_*_FALLBACKS), al posto del vecchio
+  gemello servito dall'Ollama locale, rimosso da tutto lo stack. Le richieste
   DIRETTE a small-model restano senza fallback (fallbacks=[]).
 
   REGOLA (richiesta utente 2026-10-28): le chiamate INTERNE della cascata
@@ -109,24 +102,7 @@ self.fallbacks)):
   llama-swap aggiungera' in futuro senza toccare la config - mentre i
   modelli CHAT di llama-swap hanno nomi senza prefisso e restano nelle
   catene qui sopra. Vedi LLAMA_SWAP_MEDIA_PREFIX)
-- hybrid-cheap-model (richiesta utente 2026-12-07) -> riserve free dinamiche
-  (_cheap_reserves: openrouter/free, ollama-cloud, groq, gemini, cloudflare,
-  un nome per pool). E' il nome PUBBLICO della catena del cheap stack: alias
-  di config verso il deployment cheap/auto (Orange Pi 142), quindi la prima
-  richiesta parte dal 142 e solo se lui fallisce si passa al cloud gratuito.
-  E' la catena che fino al 2026-12-06 stava su `cheap/`, SPOSTATA qui: la rete
-  era nata il 2026-11-29 dopo l'incidente Open WebUI (`cheap/auto` -> 500 di
-  llama-server "Failed to parse tool call arguments as JSON", history con un
-  tool_call troncato, e 4 tentativi identici sul 142 "no fallback model group
-  was found"). Nessun gradino locale: se il 142 non risponde, PC e synthetic*
-  non sono il cheap stack e competerebbero con la macchina che sta gia'
-  servendo. Restano fuori le richieste senza `messages` (embedding/media): un
-  target CHAT sarebbe 400.
-- cheap/auto diretto -> [] : dal 2026-12-07 e' l'endpoint GREZZO del 142
-  (richiesta utente): la catena free vive sull'alias qui sopra, quindi un suo
-  guasto arriva al client senza ripiego. Dal 2026-11-30 e' l'unico nome
-  `cheap/*` in config (la wildcard e' stata rimossa; i modelli nativi di
-  llama-swap non sono piu' chiamabili da litellm).
+- cheap/auto -> [] : endpoint GREZZO del 142 (Orange Pi); nessun fallback.
 - TUTTI gli altri (groq/*, gemini/*, openrouter/*, openrouter/free,
   ollama-cloud/* e QUALSIASI prefisso futuro)
   -> []: nessun fallback (richiesta utente 2026-10-25). La catch-all
@@ -186,7 +162,7 @@ una cascata a livelli, e dopo ogni livello riusa la stima per il clamp:
      REGOLA 2: C si APPLICA SOLO SE DA SOLO rientra nel contesto
      (_settled, misurato con lo stimatore del proxy). Se non basta il
      guadagno e' finto: T2 si mette a riassumere testo gia' stubbato e E
-     riassumme di nuovo tutto. Misurato su hybrid-model: B fail -> C -16% ->
+     riassumme di nuovo tutto. Misurato su un locale da 12GB: B fail -> C -16% ->
      T fail -> T2 -> E, risolto solo da E (551k char gia' mutilati).
      REGOLA 3: la frase dello stub che invitava al tool di retrieval viene
      riscritta in un "rimosso definitivamente" (_honest_stubs).
@@ -216,14 +192,14 @@ una cascata a livelli, e dopo ogni livello riusa la stima per il clamp:
      (modello, contesto, stima, livelli provati, hint) invece di far
      partire la richiesta e farla morire sulla catena di fallback.
 
-REGOLA AGENICA (incidente 2026-11-24, AiderDesk su hybrid-model): per le
+REGOLA AGENICA (incidente 2026-11-24): per le
 richieste agentiche (_is_agentic_request) la cascata e' SOLO D -> T3 -> 413,
 e la SOGLIA e' la stima FEDELE (_estimate_faithful_tokens, tiktoken): il
 ratio a densita' sovrastima codice + schemi tool (~45% misurato) e faceva
 partire la cascata su richieste che stavano dentro il contesto. Motivo dello
 skip di B/C/T/T2/E: quei livelli RISCIVONO il contenuto (riassunto o stub) e
 su un loop di coding i tool result SONO il canale di verifica dell'operaio;
-il riassuntore e' il modello della richiesta (su hybrid un locale da 12GB) e
+il riassuntore e' il modello della richiesta (un locale da 12GB) e
 da 669.939 char di storia produceva un brief da 3405 char, identico in 8
 passaggi su 9. L'operaio legge "mi arriva un blob di contesto compattato, il
 proxy ha una cache rotta" e riporta un tool-output channel rotto: un 413
@@ -427,14 +403,9 @@ SYN_SMALL_TEXT_FALLBACKS = ["small-model", "openrouter/free"]
 SYN_SMALL_VISION = "synthetic/syn:small:vision"
 SYN_SMALL_VISION_FALLBACKS = list(SYN_SMALL_TEXT_FALLBACKS)
 
-# I GRANDI di synthetic (richiesta utente 2026-12-07): ultima risorsa delle
-# catene dei gruppi, dopo le riserve free. Non sono membri di
-# hybrid-small-model e non lo sono mai stati; syn:large:vision e' il modello
-# PIU' CARO dello stack, per questo sta in fondo (ma un media che i piccoli
-# rifiutano deve poter finire su un modello che lo legge davvero).
+# I GRANDI di synthetic (richiesta utente 2026-12-07): modelli di fascia alta.
 # syn:large:vision DEVE dichiarare supports_vision: true in config: senza,
-# _can_take lo scarterebbe sulle richieste con immagine (il silenzio non e'
-# una promessa), cioe' proprio quando serve.
+# verrebbe escluso dalle richieste con immagine.
 SYN_LARGE_TEXT = "synthetic/syn:large:text"
 SYN_LARGE_VISION = "synthetic/syn:large:vision"
 
@@ -470,25 +441,6 @@ LLAMA_SWAP_MEDIA_PREFIX = "llama-swap/"
 # limite lo impone l'upstream. Valori ALLINEATI a config(.example).yaml:
 # un contesto cambiato li' va cambiato anche qui.
 CONTEXT_BY_PREFIX = (
-    # GRUPPO hybrid-model: 196608 = il MINIMO vero tra i membri
-    # (syn:small:text). Duplicato in PINNED_CONTEXT (unica fonte usata da
-    # _window_for, che consulta questo valore solo come ultima spiaggia).
-    ("hybrid-model", 196608),
-    # GRUPPO hybrid-small-model: 65536 dal 2026-12-06 (decisione utente): il
-    # contesto promesso non puo' superare il link piu' piccolo del percorso,
-    # cioe' il hop locale small-model (sotto i membri da 196608/262144 ci
-    # passano TUTTE le richieste del gruppo). Serve l'entry ESATTA perche' il
-    # match a prefisso "hybrid-model" qui sopra NON cattura
-    # "hybrid-small-model". Duplicato in PINNED_CONTEXT, che _window_for
-    # consulta per primo.
-    ("hybrid-small-model", 65536),
-    # Membri del gruppo piccolo (deployment dedicati: stessi upstream dei
-    # gemelli synthetic/syn:small:* ma nome diverso, vedi config.yaml).
-    # Ribassati a 65536 il 2026-12-06 (ALLINEATI a config): il contesto del
-    # gruppo e' il link piu' piccolo del percorso, il hop small-model. I
-    # gemelli DIRECT (sotto, nel block synthetic) restano ai contesti REALI.
-    ("hybrid-small/syn:small:text", 65536),
-    ("hybrid-small/syn:small:vision", 65536),
     # locali, ALLINEATI a /home/blast/.config/llama-swap/config.yaml su
     # 192.168.1.29. local-model: 196608 dal 2026-11-23 (Strata, RX 7800 XT:
     # --context 196608 --kv k8v4 --vram-reserve-mib 2048; 262144 fino al
@@ -497,11 +449,7 @@ CONTEXT_BY_PREFIX = (
     # giorno; Q5_K_M + mmproj-f16 + draft DFlash, --cache-type-k/v q8_0, -ngl all,
     # --fit off; era 196608 con q4_0 dal 2026-11-23 al 2026-12-05). MISURATO 2026-11-20: 262144 NON
     # carica (CUDA OOM nel warm-up di load), 245760 lascia 1148 MiB.
-    # I due locali ORA NON sono piu' lo stesso numero: il MINIMO del gruppo
-    # hybrid-model e' di nuovo syn:small:text = 196608 (small-model non ne
-    # fa piu' parte). Il valore 163840 usato in passato era solo una
-    # riduzione per RAM/VRAM rimasta qui a mano: il clamp lavorava con 98k di
-    # stanza in meno. synthetic: i
+    # synthetic: i
     # 13 modelli sono entry ESPLICITE in config
     # dal 2026-10-06 -> qui sotto i contesti REALI per-modello (misurati sui
     # listing di api.synthetic.new). INCIDENTE 2026-10-06: GLM-5.3-Flash
@@ -628,266 +576,7 @@ EFFORTS_BY_MODEL = (
 
 DEFAULT_CONTEXT = 131072  # il piu' piccolo: clamp conservativo per l'ignoto
 
-# --- hybrid-model: qualita' prima, split per carico -------------------------
-# I membri stanno in config.yaml (router_settings.routing_groups); qui vive la
-# POLITICA. NON si ruota piu' la lista a ogni richiesta (era _HYBRID_RR): la
-# rotazione rendeva la scelta "a caso" e la STESSA conversazione cambiava
-# modello a ogni turno, perdendo il prompt caching (prefisso mai caldo) e
-# ripagando i token pieni sui membri a pagamento. Ora l'ordine e' FISSO e
-# QUALITA'-PRIMA. Il tier lo decide async_filter_deployments; DENTRO il tier
-# la scelta la fa least-busy (config routing_groups) sui conteggi IN-FLIGHT
-# reali:
-#   - carico zero (uso sequenziale): i conteggi sono tutti 0 e least-busy
-#     sceglie il PRIMO dell'ordine -> syn:large:text SEMPRE. Stessa
-#     conversazione, stesso modello -> prompt caching preservato (affinity di
-#     fatto, senza stato per-sessione).
-#   - richieste CONCORRENTI: syn:large:text risulta occupato (in-flight > 0) e
-#     least-busy passa a local-model, poi ai tier 2 -> split del carico
-#     automatico, pesato dal numero di richieste in-flight. Nessun contatore
-#     di concorrenza da mantenere a mano: lo fa gia' litellm.
-# Nome INTERNO del routing_group. Il nome PUBBLICO ("hybrid-model") e' un
-# model_group_alias verso questo: /model/info - l'endpoint che AiderDesk legge
-# per elencare i modelli - contiene SOLO deployment e righe ALIAS, mai i
-# routing_group (misurato: con il nome pubblico sul gruppo hybrid-model
-# esisteva in /v1/models ma NON in /model/info). Il filtro sotto riceve il
-# nome del GRUPPO (litellm risolve l'alias prima della selezione), mentre il
-# pre-call hook vede il nome mandato dal client: servono entrambi.
-HYBRID_GROUP = "hybrid-model-pool"
-HYBRID_PUBLIC = "hybrid-model"
-# --- hybrid-small-model: i PICCOLI, poi il locale, poi il free --------------
-# Variante "small" di hybrid-model (richiesta utente 2026-12-03): stesso schema
-# (gruppo interno + alias pubblico), ma i membri sono SOLO i due piccoli di
-# synthetic: syn:large:text e local-model NON c'erano gia' nella catena del
-# gruppo e qui non ci sono nemmeno come membri. Flusso voluto dall'utente:
-#   testo  -> syn:small:text   > small-model > riserve free
-#   vision -> syn:small:vision > small-model > riserve free
-# Il primo gradino e' il MEMBRO scelto da async_filter_deployments in base alla
-# capacita' della richiesta; small-model NON e' un membro, e' solo il primo hop
-# della catena: cosi' la priorita' resta STRETTA (niente split di carico sul
-# locale, che e' single-slot) e un fallimento di small-model non si ri-tenta da
-# se stesso. Un solo ordine di catena per entrambe le capacita': small-model
-# dichiara supports_vision: true, quindi serve anche le richieste con immagine.
-HYBRID_SMALL_GROUP = "hybrid-small-model-pool"
-HYBRID_SMALL_PUBLIC = "hybrid-small-model"
-# Membri del gruppo per CAPACITA' (l'ordine e' la priorita'). NON sono i
-# gemelli SYN_SMALL_*: litellm 1.111 rifiuta lo stesso model_name in due
-# routing_group all'avvio (2026-12-03: il proxy non partiva), quindi il pool
-# piccolo ha due deployment PROPRI in model_list che puntano allo stesso
-# upstream (hybrid-small/syn:small:text|vision).
-HYBRID_SMALL_TEXT = ("hybrid-small/syn:small:text",)
-HYBRID_SMALL_VISION = ("hybrid-small/syn:small:vision",)
-# Questi due deployment NON sono modelli pubblici: la vetrina del pool piccolo
-# e' il nome del gruppo (alias hybrid-small-model) e i membri esistono solo per
-# dare al gruppo deployment propri (vedi config.yaml). async_filter_listed_models
-# li toglie da /v1/models e /model/info. NON si nasconde MAI il nome del GRUPPO:
-# litellm espande la listing agli alias e il nome pubblico sparirebbe (vedi la
-# nota in async_filter_listed_models).
-INTERNAL_LISTING_HIDDEN = frozenset(HYBRID_SMALL_TEXT + HYBRID_SMALL_VISION)
-# Catena di hybrid-small-model (richiesta utente 2026-12-07):
-#   membro (hybrid-small/syn:small:text|vision, scelto per CAPACITA' da
-#   async_filter_deployments) > syn:small:vision (RETRY, su errore o media
-#   non capita) > small-model (locale, supports_vision: true) > riserve free
-#   (HYBRID_RESERVE_POOLS) > syn:large:text > syn:large:vision
-#   (HYBRID_SMALL_TAIL)
-# Il primo hop della catena e' il RETRY sul gemello VISION (richiesta utente
-# 2026-12-07): il membro scelto dal router ha gia' provato la sua variante
-# (hybrid-small/syn:small:text sul testo, hybrid-small/syn:small:vision
-# sull'immagine), quindi ripetere lo STESSO modello non aggiungerebbe nulla -
-# syn:small:vision e' l'UNICO altro deployment piccolo (upstream diverso,
-# cooldown PROPRIO) e serve ANCHE il testo. Su una richiesta di testo e' la
-# rete che salva il caso in cui il classificatore dei media abbia mancato
-# l'allegato: un text-only risponderebbe 400, il vision lo legge.
-# Poi il locale small-model, che dichiara supports_vision: true e serve anche
-# l'immagine. I gradini che non dichiarano il media della richiesta vengono
-# scartati da _can_take: e' li' che un gradino text-only esce da una richiesta
-# con media (syn:small:text e' supports_vision: false, quindi non entra mai su
-# un'immagine). Le due costanti restano separate: il giorno in cui le catene
-# tornano asimmetriche la selezione e' gia' per capacita'.
-HYBRID_SMALL_CHAIN_TEXT = (SYN_SMALL_VISION, "small-model")
-HYBRID_SMALL_CHAIN_VISION = (SYN_SMALL_VISION, "small-model")
-# Coda di ULTIMA RISORSA, DOPO le riserve free: prima il grande di testo,
-# poi il grande VISION (il modello piu' caro dello stack: resta l'ultimo).
-HYBRID_SMALL_TAIL = (SYN_LARGE_TEXT, SYN_LARGE_VISION)
-# Tutti i nomi che sono un GRUPPO pubblico: per i guard che non devono MAI
-# segnare a quota / in quarantena il punto di ingresso pubblico di un gruppo.
-HYBRID_ALL = (HYBRID_PUBLIC, HYBRID_GROUP,
-              HYBRID_SMALL_PUBLIC, HYBRID_SMALL_GROUP)
-# --- hybrid-cheap-model: il 142 in testa, il free dietro --------------------
-# Richiesta utente 2026-12-07: nome PUBBLICO della catena del cheap stack. E'
-# un alias di config (model_group_alias -> deployment cheap/auto), non un
-# routing_group: nessun deployment duplicato e nessun tier. La catena verso le
-# riserve free e' quella che cheap/auto aveva come rete di sicurezza fino al
-# 2026-12-06 (_cheap_reserves), SPOSTATA sul nome nuovo: `cheap/auto` diretto
-# torna a essere l'endpoint grezzo senza ripiego.
-HYBRID_CHEAP_PUBLIC = "hybrid-cheap-model"
-# Punti di ingresso PUBBLICI: non si segnano MAI a quota (402) ne' in
-# quarantena. Vale per l'alias cheap lo stesso motivo dei gruppi: mettere in
-# quarantena il nome pubblico lo nasconderebbe dalla listing (_quar_note_fail
-# nel failure hook -> async_filter_listed_models) mentre il backend dietro
-# puo' essere semplicemente occupato. NON entra in HYBRID_ALL: quella tupla
-# governa anche i tier di async_filter_deployments e l'alias non ha membri tra
-# cui scegliere.
-ENTRYPOINT_NAMES = HYBRID_ALL + (HYBRID_CHEAP_PUBLIC,)
-# Tier 1 = QUALITA' PRIMA. L'ordine e' la priorita' a carico zero (least-busy
-# tie-break sul primo indice): syn:large:text primario. local-model resta
-# SECONDARIO: subentra quando il primario e' occupato (split sotto
-# concorrenza) o giu' (failover), e solo se il PC e' online - spento va in
-# cooldown e non compare tra gli healthy, quindi non viene mai scelto.
-HYBRID_TIER1 = ("synthetic/syn:large:text", "local-model")
-# Tier 2 = SPILL: entra solo quando NESSUN tier 1 e' sano (o quando il tier 1
-# e' stato svuotato dal pre-filtro). Cambia con la CAPACITA' della richiesta
-# (richiesta utente 2026-11-24: "... if no vision, else ..."):
-#   - testo:  syn:small:text (text-only dichiarato, 196608)
-#   - vision: syn:small:vision (small-model esce dal gruppo il 2026-12-06)
-# Il tier 1 NON viene saltato sulle richieste vision: entrambi i suoi membri
-# dichiarano supports_vision: true (syn:large:text 524288, local-model), quindi
-# la qualita' resta davanti e il ramo vision scatta quando il tier 1 e' giu' o
-# a quota zero. gemini-flash-latest NON e' piu' un membro: ora e' una delle
-# riserve free dinamiche (HYBRID_RESERVE_POOLS, pool "gemini/").
-HYBRID_TIER2_TEXT = ("synthetic/syn:small:text",)
-HYBRID_TIER2_VISION = ("synthetic/syn:small:vision",)
-# PESI del riparto DENTRO il tier 1 (somma 1.0). Regola: qualita' prima, ma
-# senza accodare tutto sul primario quando arrivano richieste concorrenti.
-#   - a carico ZERO il filtro NON decide: lascia il tier a least-busy, che
-#     sceglie il primo indice = syn:large:text, sempre lo stesso per la
-#     stessa conversazione -> prompt caching intatto;
-#   - appena il primario ha carico in-flight il filtro sceglie il minimo di
-#     (in-flight + 1) / peso: 60/40 -> la seconda richiesta parallela va su
-#     local-model, la terza torna sul primario (2:1), e sotto carico
-#     sostenuto il riparto converge a 60/40.
-# E' l'unico numero da toccare per spostare l'ago verso la qualita' (es.
-# 0.8/0.2 = il locale entra solo con 2+ richieste gia' sul primario).
-HYBRID_SPLIT_WEIGHTS = {"synthetic/syn:large:text": 0.6,
-                        "local-model": 0.4}
-# Contesto del GRUPPO = MINIMO vero tra i membri (syn:small:text = 196608).
-# Va pinnato: _window_for preferisce il listing /v1/models, che per un GRUPPO
-# riporta il MASSIMO tra i membri (524288). Dimensionare la cascata su 524288
-# manderebbe prompt oltre la finestra di syn:small:text (400 upstream) e
-# produrrebbe max_tokens che i membri cloud rifiutano.
-# hybrid-model: 196608 = MINIMO tra i membri (syn:small:text), ORA di nuovo
-# il vero tetto del gruppo: small-model ne esce il 2026-12-06 (richiesta
-# utente). hybrid-small-model: 65536 dal 2026-12-06 (decisione utente): i
-# membri ammetterebbero 196608/262144, ma OGNI richiesta del gruppo passa dal
-# hop locale small-model (65536) quando il membro fallisce, e la compattazione
-# del gruppo usa lui per primo (COMPACTOR_OVERRIDE): il contesto promesso non
-# puo' superare il link piu' piccolo del percorso.
-# small-model e' PINNATO anche come modello singolo: il listing di llama-gate
-# puo' riportare ancora il vecchio valore (81920/98304) finche' il motore non
-# viene riavviato a 65536, e _window_for preferisce il contesto dinamico. Il
-# tetto dichiarato (config + CONTEXT_BY_PREFIX) deve valere SUBITO, non dopo il
-# TTL del refresher: un prompt sopra 65536 non deve essere dimensionato sul
-# valore vecchio.
-PINNED_CONTEXT = {HYBRID_PUBLIC: 196608, HYBRID_GROUP: 196608,
-                  HYBRID_SMALL_PUBLIC: 65536, HYBRID_SMALL_GROUP: 65536,
-                  "small-model": 65536,
-                  # alias del cheap stack (2026-12-07): 16384 = contesto REALE
-                  # dell'orchestratore del 142, lo stesso tetto di cheap/auto
-                  # (voce "cheap/" di CONTEXT_BY_PREFIX e model_info del
-                  # deployment). Pinnato perche' il nome e' un ALIAS: non ha
-                  # entry nella tabella statica e _DYN_CTX e' chiavato sul
-                  # listing (che per un alias riporta il target, ma non e'
-                  # garantito) - senza pin il clamp dimensionerebbe su
-                  # DEFAULT_CONTEXT 131072, cioe' 8x la finestra del Pi.
-                  HYBRID_CHEAP_PUBLIC: 16384}
-# Riserve di ULTIMA RISORSA (free): le wildcard NON possono essere membri di
-# un routing_group - il pattern verrebbe scelto alla lettera e all'upstream
-# arriverebbe model="*" (400, misurato). Si espandono per-request dai listing
-# in cache (nomi CONCRETI) e si passano come fallbacks per-request: partono
-# solo a gruppo esaurito.
-# POOL in ORDINE DI PREFERENZA (l'ordine dato dall'utente il 2026-11-24:
-# "openrouter/free ollama-cloud groq/* gemini/* cloudflare/*"). Da ogni pool si
-# prende UN SOLO nome scelto per salute/contesto: cinque gradini = cinque
-# provider diversi, mai due tentativi sullo stesso provider. openrouter: SOLO
-# id gratuiti (n == "openrouter/free" oppure suffisso ":free").
-HYBRID_RESERVE_POOLS = ("openrouter/", "ollama-cloud/", "groq/",
-                        "gemini/", "cloudflare/")
-HYBRID_RESERVE_MAX = len(HYBRID_RESERVE_POOLS)   # un gradino per pool
-
-# CATENA di ripiego di hybrid-model quando il membro scelto non risponde
-# (quota 402, 429, 5xx, timeout). Ordine RICHIESTO dall'utente il 2026-12-07:
-#   syn:large:text (membro) > local-model > riserve free > syn:large:vision
-# Il primo gradino e' il locale: il membro e' gia' stato provato dal router,
-# quindi la catena parte da local-model, poi le riserve free di
-# HYBRID_RESERVE_POOLS e SOLO ALLA FINE la coda costosa HYBRID_CHAIN_TAIL.
-# Non e' una rotazione: questi nomi vengono provati solo quando il gruppo ha
-# gia' fallito. syn:small:text e' uscito da questa catena (2026-12-06): con
-# un immagine o un file sarebbe un 400 garantito, e con il testo arriva dopo
-# cinque provider gratuiti. small-model non entra nemmeno lui (dal 2026-12-06);
-# le sue richieste DIRETTE restano con fallbacks=[] (ramo `model ==
-# "small-model"`).
-# Tutti i gradini passano da _can_take: chi non dichiara il media della
-# richiesta (file/immagine/audio/video) non viene mai messo in catena.
-HYBRID_CHAIN_TEXT = ("local-model",)
-HYBRID_CHAIN_VISION = ("local-model",)
-# Coda DOPO le riserve free: il grande VISION e' il modello piu' caro dello
-# stack e resta l'ultima risorsa, anche per una richiesta di solo testo (sa
-# rispondere a entrambe). Deve dichiarare supports_vision: true in config,
-# altrimenti _can_take lo scarta sulle richieste con immagine.
-HYBRID_CHAIN_TAIL = (SYN_LARGE_VISION,)
-
-
-def _register_hybrid_listing():
-    """Pubblica i limiti dei gruppi (hybrid-model, hybrid-small-model) in
-    /v1/models.
-
-    Un routing_group NON ha deployment, quindi il listing_info del registro e'
-    None e /v1/models pubblicava il nome SENZA max_input_tokens/
-    max_output_tokens (OpenWebUI lo vedeva, ma senza limiti). Il listing pesca
-    i limiti dal cost map quando il gruppo non ne ha
-    (create_model_info_response -> _resolve_listing_model_info), quindi si
-    registra qui la entry col nome PUBBLICO con il contesto VERO del gruppo
-    (196608 input / 131072 output, come PINNED_CONTEXT). Nota: AiderDesk NON
-    usa /v1/models ma
-    /model/info, dove il gruppo compare grazie alle righe ALIAS di
-    model_group_alias (li' i limiti sono il MINIMO tra i membri, 196608).
-
-    Le capability sono quelle VERE del gruppo: vision e' supportata da tutti i
-    membri che restano eleggibili su una richiesta con immagine
-    (syn:small:text viene filtrato), quindi dichiararla e' corretto. Senza
-    queste chiavi litellm le tratterebbe come False e potrebbe scartare
-    parametri per una richiesta che i membri sanno gestire.
-    """
-    try:
-        import litellm as _litellm
-
-        # DUE nomi: /v1/models risolve l'ALIAS prima di cercare i limiti
-        # (create_model_info_response -> resolve_model_group_alias ->
-        # registry().group(target).listing_info, che per un routing_group e'
-        # None), quindi i limiti vanno sul nome del GRUPPO; sul nome pubblico
-        # servono se l'alias venisse rimosso dalla config.
-        # NIENTE "mode": quella chiave finisce in /v1/models e nelle UI che
-        # filtrano sul mode; i limiti bastano (richiesta utente 2026-11-23).
-        _caps = {
-            "max_input_tokens": 196608,
-            "max_output_tokens": 131072,
-            "max_tokens": 131072,
-            "litellm_provider": "openai",
-            "supports_vision": True,
-            "supports_function_calling": True,
-            "supports_parallel_function_calling": True,
-            "supports_response_schema": True,
-            "supports_reasoning": True,
-        }
-        # hybrid-small-model: contesto PINNATO a 65536 (PINNED_CONTEXT: il
-        # link piu' piccolo del percorso e' il hop small-model, decisione
-        # utente 2026-12-06); output a 65536 perche' E' il tetto dei suoi
-        # membri (syn:small:text e syn:small:vision dichiarano entrambi
-        # 65536): qui non c'e' nessun membro da 131072 come in hybrid-model,
-        # quindi pubblicare 131072 significherebbe promettere di piu'.
-        _caps_small = dict(_caps, max_input_tokens=65536,
-                           max_output_tokens=65536, max_tokens=65536)
-        _litellm.register_model({
-            HYBRID_PUBLIC: dict(_caps),
-            HYBRID_GROUP: dict(_caps),
-            HYBRID_SMALL_PUBLIC: dict(_caps_small),
-            HYBRID_SMALL_GROUP: dict(_caps_small),
-        })
-    except Exception as _err:      # mai bloccare l'import della callback
-        print(f"[reasoning_clamp] register_model({HYBRID_PUBLIC}) fallita: "
-              f"{type(_err).__name__}: {_err}", flush=True)
-
-
-_register_hybrid_listing()
+PINNED_CONTEXT = {"small-model": 65536}
 MIN_OUTPUT_TOKENS = 1024  # sotto questo una risposta reasoning non e' utile
 SAFETY_MARGIN = 1024      # margine per l'errore della stima
 # F-EVIT: ultima spiaggia prima del 413 - se il PROMPT da solo ci sta
@@ -1004,19 +693,6 @@ COMPACTOR_MODELS = (
 # Chiave = modello della richiesta, valore = compattatore che esegue B/T/T2/E.
 COMPACTOR_OVERRIDE = {
     "local-model": "small-model",
-    # hybrid-model: il compattatore e' una CATENA ORDINATA. small-model e'
-    # quello dimensionato per questo (COMPACTOR_INPUT_TOKENS), ma e' locale:
-    # se e' offline la compattazione deve continuare con syn:small:text
-    # invece di fallire (richiesta utente 2026-11-23). Il primo che regge il
-    # corpo viene usato; il resto della cascata resta invariato.
-    "hybrid-model": ("small-model", "synthetic/syn:small:text"),
-    # hybrid-small-model (utente 2026-12-03): stessa catena del gruppo maggiore.
-    # Il primario del gruppo E' syn:small:text, ma lasciar compattare "al
-    # modello della richiesta" vorrebbe dire mandare la sintesi a un gruppo da
-    # UN solo membro utile e senza catena (le chiamate interne della cascata
-    # hanno fallbacks=[]: richiesta utente 2026-10-28): il locale per primo, il
-    # cloud piccolo dietro, cosi' la compattazione non muore con un membro.
-    HYBRID_SMALL_PUBLIC: ("small-model", "synthetic/syn:small:text"),
 }
 COMPACTOR_TIMEOUT_S = 45
 # Timeout per un compattatore DELEGATO (COMPACTOR_OVERRIDE): il locale che
@@ -1363,8 +1039,7 @@ _DYN_EFFORTS = {}              # id pubblico -> tuple(esforzi supportati)
 # id pubblico -> accetta IMMAGINI in input (True/False). Solo i provider che
 # lo dichiarano nel listing finiscono qui (input_modalities /
 # architecture.input_modalities / supports_vision): CHI MANCA E' IGNOTO, non
-# text-only. Serve alla scelta delle riserve free di hybrid-model, dove un
-# modello text-only su una richiesta con immagine sarebbe un 400.
+# text-only.
 _DYN_VISION = {}
 # id pubblico -> {kind: bool} per OGNI tipo di media (image/file/audio/video),
 # sempre dai listing (input_modalities / architecture.input_modalities /
@@ -1376,50 +1051,6 @@ _DYN_VISION = {}
 # are not supported") o, peggio, su un locale che scartava l'allegato in
 # silenzio (risposta 200 senza il file). Chi MANCA resta IGNOTO.
 _DYN_MEDIA = {}
-# ultimo stato (n tier1 sani, n totale) pubblicato nel log dal filtro dei
-# deployment di hybrid-model: si stampa solo quando CAMBIA, perche' l'hook
-# gira a ogni richiesta.
-_HYBRID_TIER_STATE = [None]
-# ultima combinazione (gruppo, media) per cui NESSUN membro dichiarava i media
-# della richiesta: il fail-open si logga una volta sola, non a ogni richiesta.
-_MEDIA_WARN_STATE = [set()]
-# ultima catena COMPOSTA loggata da _hybrid_chain (una riga sola quando
-# cambia): una catena vuota deve essere visibile nei log, non silenziosa.
-_CHAIN_LOG_STATE = [None]
-
-
-def _media_warn_once(model, media):
-    """Log UNA volta per (modello, media) quando nessun membro li dichiara."""
-    key = (model, tuple(sorted(media)))
-    if key in _MEDIA_WARN_STATE[0]:
-        return
-    _MEDIA_WARN_STATE[0].add(key)
-    print(f"[reasoning_clamp] {model}: nessun membro dichiara "
-          f"{'/'.join(sorted(media))} -> selezione fail-open", flush=True)
-
-
-def _log_hybrid_chain(chain, media):
-    """Una riga quando la catena COMPOSTA cambia (mai per ogni richiesta).
-
-    Serve a vedere subito una catena vuota: l'incidente del 2026-12-07 (400
-    del membro + "No fallbacks are configured") non lasciava NESSUNA traccia
-    del perche' la catena fosse vuota."""
-    key = (tuple(chain), tuple(sorted(media)))
-    if key == _CHAIN_LOG_STATE[0]:
-        return
-    _CHAIN_LOG_STATE[0] = key
-    label = "+".join(sorted(media)) or "testo"
-    body = (" > ".join(chain) if chain else
-            "VUOTA (nessun gradino dichiara i media della richiesta)")
-    print(f"[reasoning_clamp] catena ({label}): {body}", flush=True)
-
-
-# NIENTE rotazione (_HYBRID_RR rimossa): least-busy sceglie il PRIMO indice
-# con conteggio minimo (litellm/router_strategy/least_busy.py); a carico zero
-# vince sempre il primo = syn:large:text. La rotazione distribuiva i pareggi
-# ma cambiava modello a ogni turno della stessa conversazione, uccidendo il
-# prompt caching: l'ordine ora e' fisso e lo split avviene solo per carico
-# reale (in-flight > 0).
 _SWEEP_SEEN = [False]          # primo sweep contesti riuscito (log una volta)
 
 
@@ -1732,8 +1363,8 @@ _API_BASE_PROVIDER = (
 def _provider_for_concrete(model, api_base=None):
     """Prefisso PUBBLICO del provider a cui punta il deployment ``model``.
 
-    Nel pre_call_hook si vede solo il nome PUBBLICO (spesso un gruppo
-    wildcard/hybrid); qui invece il router ha gia' scelto il deployment e
+    Nel pre_call_hook si vede solo il nome PUBBLICO (spesso una wildcard);
+    qui invece il router ha gia' scelto il deployment e
     ``kwargs["model"]`` e' litellm_params.model (es. "openai/syn:large:text",
     "openai/openai/gpt-oss-120b" per groq, "openai/models/gemini-..."
     per gemini, "openai/free" per openrouter/free). Il provider si ricava,
@@ -1766,22 +1397,6 @@ def _efforts_for_concrete(model, api_base=None):
     if pre:
         return _efforts_for(pre + native)
     return _efforts_for(native)
-
-
-def _meta_effort(kwargs):
-    """Effort GREZZO lasciato da _apply nel metadata (gruppi hybrid).
-
-    Nel pre_call_hook di un gruppo il membro non e' ancora scelto: il valore
-    richiesto (body o header) viaggia qui e il deployment hook lo normalizza
-    sul modello CONCRETO dell'hop.
-    """
-    for key in ("metadata", "litellm_metadata"):
-        md = kwargs.get(key)
-        if isinstance(md, dict):
-            val = md.get("rclamp_effort")
-            if val:
-                return val
-    return None
 
 
 def _refresher_proxy_models():
@@ -2011,83 +1626,6 @@ def _quar_failure_kind(exc):
     return None
 
 
-# ---------------------------------------------------------------------------
-# QUOTA ESAURITA (402) per singolo deployment
-# ---------------------------------------------------------------------------
-# Un 402 NON e' un guasto transitorio e litellm NON lo mette in cooldown (la
-# sua cooldown list riguarda 429/5xx/timeout), cosi' un membro di hybrid-model
-# senza credito resta "sano" e least-busy continua a scegliere lui: ogni
-# richiesta pagherebbe il round-trip del 402 prima di cadere sui locali. Qui si
-# tiene la MEMORIA del 402 per il modello CONCRETO dell'upstream (chiave =
-# litellm_params.model, es. "openai/syn:large:text") e async_filter_deployments
-# lo scarta dal tier finche' il TTL non scade: il tier si restringe sui membri
-# che possono davvero rispondere, e a quota zero resta solo il locale.
-# TTL CORTO perche' il quota puo' essere ricaricato: scaduto lui il membro
-# viene riprovato, e un nuovo 402 lo rimette fuori subito.
-HYBRID_QUOTA_S = 300            # 5 min: quanto un 402 tiene fuori un membro
-_QUOTA_OUT = {}                 # modello concreto -> fino a quando (monotonic)
-_QUOTA_LOCK = threading.Lock()
-
-
-def _quota_note(model):
-    """Segna `model` (il modello CONCRETO dell'upstream) a quota esaurita.
-
-    I nomi pubblici (hybrid-model / hybrid-model-pool / hybrid-small-model /
-    hybrid-small-model-pool / hybrid-cheap-model) NON si segnano: una richiesta
-    al gruppo passa per UN membro, e segnare il gruppo significherebbe
-    escluderli tutti. Pulisce le voci scadute ad ogni
-    scrittura, cosi' la mappa resta piccola senza thread di pulizia."""
-    if not model:
-        return
-    name = str(model)
-    if name in ENTRYPOINT_NAMES:
-        return
-    now = time.monotonic()
-    with _QUOTA_LOCK:
-        for k in [k for k, v in _QUOTA_OUT.items() if v <= now]:
-            _QUOTA_OUT.pop(k, None)
-        fresh = _QUOTA_OUT.get(name, 0) <= now
-        _QUOTA_OUT[name] = now + HYBRID_QUOTA_S
-    if fresh:
-        print(f"[reasoning_clamp] quota esaurita (402) per {name} -> fuori dal "
-              f"gruppo hybrid per {HYBRID_QUOTA_S // 60}m (la catena passa ai "
-              f"locali)", flush=True)
-
-
-def _quota_out(model):
-    """True se `model` e' a quota esaurita ADESSO.
-
-    Lettura lock-free come _quarantined: get atomico sotto GIL e scadenza
-    verificata sul monotonic corrente, cosi' il membro rientra da solo."""
-    if not model:
-        return False
-    until = _QUOTA_OUT.get(str(model))
-    return bool(until and until > time.monotonic())
-
-
-def _quota_out_name(name):
-    """True se il nome di LISTING `name` e' a quota esaurita (402) adesso.
-
-    _QUOTA_OUT e' chiavata sul modello CONCRETO dell'upstream, quello che
-    litellm mette in `exception.model`: per i deployment statici e'
-    litellm_params.model ("openai/syn:large:text"), per le wildcard dei pool
-    free e' "openai/<id-nativo>" (misurato nei log: "openai/mimo-v2.6-pro" per
-    il listing ollama-cloud/mimo-v2.6-pro, "openai/models/gemini-flash-latest"
-    per gemini/models/gemini-flash-latest). Qui si provano le forme note, cosi'
-    una riserva appena andata in 402 non viene riprovata per i 5 minuti del TTL.
-    """
-    if _quota_out(name):
-        return True
-    text = str(name or "")
-    if "/" not in text:
-        return False
-    suffix = text.split("/", 1)[1]
-    for cand in (suffix, "openai/" + suffix):
-        if cand != text and _quota_out(cand):
-            return True
-    return False
-
-
 _CONFIG_INFO_CACHE = [0.0, {}]
 
 
@@ -2133,7 +1671,7 @@ def _declares_media(name, kind, info=None):
     gia' in mano, altrimenti la config) -> _DYN_MEDIA dal listing -> None
     (IGNOTO). Il silenzio NON e' una promessa: chi non dichiara resta fuori
     da una richiesta con quel media, perche' un text-only su un file o
-    un'immagine e' un 400 certo (vedi _hybrid_chain/_hybrid_reserves)."""
+    un'immagine e' un 400 certo."""
     key = _MEDIA_INFO_KEYS.get(kind)
     if isinstance(info, dict) and key:
         v = info.get(key)
@@ -2453,10 +1991,10 @@ T3_TRIM_SLACK_TOKENS = 512  # arrotondamento token->char: senza slack il
                             # taglio resta 1-2 token sopra il target
 T3_HEAD_RATIO = 0.35       # quota di testa del testo che resta (il resto coda)
 
-# CASCATA AGENICA (incidente 2026-11-24: AiderDesk su hybrid-model). Su un
+# CASCATA AGENICA (incidente 2026-11-24). Su un
 # loop agentico i tool result NON devono essere riassunti: T2/E li sostituiscono
-# con un brief scritto dal modello della richiesta (su hybrid un locale da
-# 12GB: 669.939 char di storia -> 3405 char di brief, lo stesso numero in 8
+# con un brief scritto dal modello della richiesta (un locale da 12GB:
+# 669.939 char di storia -> 3405 char di brief, lo stesso numero in 8
 # passaggi su 9 perche' e' il tetto per-chunk a deciderlo) e l'operaio riporta
 # "il canale dei tool e' rotto / mi arriva un blob di contesto compattato".
 # Per le richieste agentiche la cascata diventa D -> T -> T3 -> 413: si
@@ -2701,9 +2239,8 @@ def _tools_tiktoken(tool_texts):
 # Un allegato attraversa questo stack in tre forme: chat `file`
 # (`{"type":"file","file":{...}}`), Responses `input_file` (AiderDesk) e
 # Anthropic `document`. Le catene guardavano solo `image_url`/`input_image`:
-# un input_file era classificato "testo", quindi hybrid-model e
-# hybrid-small-model sceglievano il membro text-only e ogni hop rifiutava il
-# file ("content parts of type 'input_file' are not supported"), oppure un
+# un input_file era classificato "testo", quindi la catena sceglieva il
+# modello text-only e ogni hop rifiutava il file ("content parts of type 'input_file' are not supported"), oppure un
 # locale lo scartava in SILENZIO rispondendo 200 senza l'allegato (misurato
 # 2026-12-07). Qui si classificano i KIND: image / file / audio / video.
 _MEDIA_INFO_KEYS = {
@@ -3163,67 +2700,6 @@ def _honest_stubs(messages):
     return out
 
 
-def _hybrid_inflight(deps):
-    """Carico in-flight dei deployment di hybrid-model: {id: n}.
-
-    Legge le STESSE chiavi che least-busy incrementa quando un tentativo
-    parte ({gruppo}_request_count:{deployment_id}, locali: un solo processo
-    uvicorn), cosi' non serve un contatore nostro - e quindi nessun hook di
-    chiusura da azzeccare (stream interrotti, cancellazioni, client che
-    spariscono). None = cache non raggiungibile/non leggibile: il chiamante
-    lascia fare a least-busy come prima (fail-open)."""
-    try:
-        from litellm.proxy import proxy_server as _proxy
-        cache = getattr(getattr(_proxy, "llm_router", None), "cache", None)
-        if cache is None:
-            return None
-        ids = [str((d.get("model_info") or {}).get("id") or "") for d in deps]
-        if not ids or not all(ids):
-            return None
-        # entrambi i nomi: il conteggio usa il model_group RISOLTO, che per
-        # questo pool e' il nome interno, ma l'alias pubblico resta possibile
-        keys = [f"{grp}_request_count:{did}"
-                for did in ids for grp in (HYBRID_GROUP, HYBRID_PUBLIC)]
-        raw = list(cache.batch_get_cache(keys, local_only=True) or ())
-        counts = {}
-        for pos, did in enumerate(ids):
-            pair = raw[pos * 2:pos * 2 + 2]
-            counts[did] = max([int(v) for v in pair
-                               if isinstance(v, (int, float))] or [0])
-        return counts
-    except Exception:
-        return None
-
-
-def _hybrid_weighted_pick(tier, inflight):
-    """Minimo di (in-flight + 1) / peso dentro il tier.
-
-    Il +1 e' la richiesta corrente: senza, una richiesta sola vedrebbe 0/0 e
-    il pareggio lo deciderebbe l'ordine, non il peso. A carico zero il
-    primario vince sempre (1/0.6 < 1/0.4), con il primario occupato vince
-    chi costa meno in proporzione al proprio peso."""
-    best, best_score = None, None
-    for dep in tier:
-        weight = HYBRID_SPLIT_WEIGHTS.get(str(dep.get("model_name") or ""))
-        if not weight:
-            continue
-        did = str((dep.get("model_info") or {}).get("id") or "")
-        score = (inflight.get(did, 0) + 1) / weight
-        if best_score is None or score < best_score:
-            best, best_score = dep, score
-    return best
-
-
-def _hybrid_inflight_summary(tier, inflight):
-    """'syn:large=1, local=0' per il log (solo nomi noti del tier 1)."""
-    parts = []
-    for dep in tier:
-        did = str((dep.get("model_info") or {}).get("id") or "")
-        parts.append(f"{str(dep.get('model_name') or '?').split('/')[-1]}"
-                     f"={inflight.get(did, 0)}")
-    return ", ".join(parts)
-
-
 class ReasoningClamp(CustomLogger):
 
     def _context_for(self, model):
@@ -3240,10 +2716,6 @@ class ReasoningClamp(CustomLogger):
         for pref, ctx in CONTEXT_BY_PREFIX:
             if model.startswith(pref):
                 return ctx
-        # I routing_group interni ("hybrid-model-pool",
-        # "hybrid-small-model-pool") non hanno entry nella tabella statica:
-        # pinnare il contesto del gruppo anche qui, altrimenti il clamp
-        # lavorerebbe con DEFAULT_CONTEXT 131072.
         pinned = PINNED_CONTEXT.get(model)
         if pinned:
             return pinned
@@ -3258,10 +2730,8 @@ class ReasoningClamp(CustomLogger):
         locali e' la finestra intera e nel registro e' <= finestra reale),
         3) mappa statica (minimo vero del gruppo). Cosi' syn:large:text
         usa davvero 512k e hf:openai/gpt-oss-120b resta a 131k senza 400."""
-        # PINNED PRIMA DI TUTTO: per un GRUPPO il listing litellm riporta il
-        # MASSIMO tra i membri (hybrid-model -> 524288), che e' il valore
-        # SBAGLIATO per dimensionare clamp e compattazione: il minimo vero e'
-        # 196608 (syn:small:text). Vedi PINNED_CONTEXT.
+        # PINNED PRIMA DI TUTTO: per i modelli con contesto forzato
+        # (small-model), il listing puo' riportare un valore vecchio.
         pinned = PINNED_CONTEXT.get(model)
         if pinned:
             return pinned
@@ -3774,7 +3244,7 @@ class ReasoningClamp(CustomLogger):
         override".
 
         Puo' restituire una TUPLA (catena ordinata di compattatori: e' il caso
-        di hybrid-model, vedi COMPACTOR_OVERRIDE). Chi deve solo NOMINARLI usa
+        delle catene di override, vedi COMPACTOR_OVERRIDE). Chi deve solo NOMINARLI usa
         _compactor_chain; chi li passa a _worker_pool puo' passare la tupla
         cosi' com'e'."""
         m = str(model or "")
@@ -3897,7 +3367,7 @@ class ReasoningClamp(CustomLogger):
         # se lascia il prompt ancora sopra il target, il guadagno e' finto -
         # i livelli successivi lavorano su un trascritto gia' mutilato (T2
         # riassume contenuto stubbato, E riassume il riassunto). Misurato
-        # 2026-11-24 su hybrid-model, 4 richieste su 4: B fail -> C -16% ->
+        # 2026-11-24 su un locale, 4 richieste su 4: B fail -> C -16% ->
         # T fail -> T2 -> E, e solo E risolveva, riassumendo 551k char gia'
         # passati da C+T2. Qui si misura con lo STIMATORE DEL PROXY (litellm
         # conta su un'altra scala: C dichiarava 174197 tok mentre la stima
@@ -3958,7 +3428,7 @@ class ReasoningClamp(CustomLogger):
         richiederebbe model="*" all'upstream (400/404 visto in produzione)."""
         # solo = modello/i della richiesta da usare in ESCLUSIVA (vedi
         # docstring). `only` e' di norma una STRINGA; e' una SEQUENZA ORDINATA
-        # per le catene di COMPACTOR_OVERRIDE (hybrid-model: prima small-model
+        # per le catene di COMPACTOR_OVERRIDE (prima small-model
         # e, se offline, syn:small:text): in quel caso conta l'ORDINE dato, non
         # il tier - il primo che regge il corpo deve essere davvero il primo.
         if isinstance(only, (list, tuple)):
@@ -4487,13 +3957,13 @@ class ReasoningClamp(CustomLogger):
         return blocks
 
     def _drop_oldest_blocks(self, data, model, est):
-        """Livello D (incidente 2026-11-24, AiderDesk su hybrid-model): rimuove
+        """Livello D (incidente 2026-11-24): rimuove
         i blocchi di storia PIU' VECCHI, interi, dal piu' vecchio, finche' la
         stima FEDELE rientra nel contesto.
 
         Perche' esiste: su un loop agentico T2/E sostituiscono i tool result
-        con un riassunto, e il riassuntore e' il modello della richiesta (su
-        hybrid un locale da 12GB). Misurato: storia 669.939 char -> brief di
+        con un riassunto, e il riassuntore e' il modello della richiesta (un
+        locale da 12GB). Misurato: storia 669.939 char -> brief di
         3405 char (0,5% trattenuto), stesso numero in 8 passaggi su 9 perche'
         e' il tetto per-chunk a deciderlo. L'operaio si trova il contenuto dei
         suoi tool sostituito e riporta "il canale dei tool e' rotto / il proxy
@@ -4621,7 +4091,7 @@ class ReasoningClamp(CustomLogger):
             # dimensionato sui contesti cloud piu' piccoli. Prima lo abbassava
             # soltanto, quindi il tetto locale non entrava mai in gioco e si
             # restava a 90000: il "piu' largo possibile" non aveva effetto.
-            # Con una CATENA di compattatori (hybrid-model) vale il tetto piu'
+            # Con una CATENA di compattatori vale il tetto piu'
             # LARGO della catena: il chunk deve stare nel primo che risponde,
             # e il locale (small-model) e' comunque il piu' stretto - se e'
             # offline il chunk resta valido anche per syn:small:text.
@@ -4756,7 +4226,7 @@ class ReasoningClamp(CustomLogger):
 
         Perche' separato: su un loop di coding i tool result SONO il canale di
         verifica dell'operaio. B/C/T/T2/E li sostituiscono con testo scritto da
-        un modello (su hybrid il riassuntore e' il modello della richiesta, un
+        un modello (il riassuntore e' il modello della richiesta, un
         locale da 12GB: storia di 669.939 char -> brief di 3405 char, identico
         in 8 passaggi su 9), e dal punto di vista dell'operaio e' indistinguibile
         da una cache rotta: il report del 2026-11-24 era "il mio tool-output
@@ -5154,7 +4624,7 @@ class ReasoningClamp(CustomLogger):
         MIME image/*), cosi' la richiesta e' servibile da QUALUNQUE modello -
         anche text-only - e la catena non deve cercare un gradino che dichiari
         supports_pdf_input (nessuno lo dichiara). Va chiamata PRIMA di
-        _request_media/_hybrid_chain: dopo la traduzione non c'e' piu' un
+        _request_media: dopo la traduzione non c'e' piu' un
         media "file" da soddisfare.
 
         Normalizza anche le parti IMMAGINE con data URL mal etichettata
@@ -5307,8 +4777,7 @@ class ReasoningClamp(CustomLogger):
         # MISURATO 2026-12-07: nessun upstream di questo stack legge una parte
         # `file`/`input_file` (synthetic 400, llama-server 200 senza il file o
         # 400 sulle Responses, openrouter 402, gratis 400). Qui il file diventa
-        # testo (o immagine) e _request_media/_hybrid_chain piu' sotto vedono
-        # la richiesta TRADOTTA: niente piu' 400 da "content parts of type
+        # testo (o immagine) e la richiesta TRADOTTA viene vista piu' sotto: niente piu' 400 da "content parts of type
         # 'input_file' are not supported" ne' risposte 200 che ignorano il file.
         self._inline_file_parts(data, model)
         # --- policy fallback per-modello (override per-request) ---
@@ -5316,11 +4785,9 @@ class ReasoningClamp(CustomLogger):
         # modelli; small-model NON e' piu' il fallback universale di tutti i
         # modelli (regola del 2026-10-25, ancora valida per ogni ramo che non
         # sia elencato qui). Oggi small-model e' il gradino LOCALE di
-        # syn:small:text/vision (SYN_SMALL_*_FALLBACKS) e secondo hop di
-        # hybrid-small (HYBRID_SMALL_CHAIN_TEXT/VISION). Il 2026-12-06 esce
-        # dal gruppo hybrid-model: non e' piu' ne' membro ne' gradino.
-        # Le richieste DIRETTE di small-model restano senza fallback, perche'
-        # e' il ramo qui sotto che le governa.
+        # syn:small:text/vision (SYN_SMALL_*_FALLBACKS). Le richieste DIRETTE
+        # di small-model restano senza fallback, perche' e' il ramo qui sotto
+        # che le governa.
         if self._internal(data):
             # chiamata INTERNA della cascata (B/T/T2/E): stesso modello della
             # richiesta e NESSUN fallback - un hop su un altro modello
@@ -5387,84 +4854,14 @@ class ReasoningClamp(CustomLogger):
             # prefisso (local-model/small-model/embedding-model) e restano
             # nelle catene qui sopra. Vedi LLAMA_SWAP_MEDIA_PREFIX.
             data["fallbacks"] = []
-        elif model == HYBRID_CHEAP_PUBLIC:
-            # CATENA del cheap stack (richiesta utente 2026-12-07): il nome
-            # PUBBLICO che manda la richiesta al 142 e, se il Pi o
-            # llama-server non rispondono, ripiega sui pool GRATIS. E' la rete
-            # di sicurezza che fino al 2026-12-06 stava sul ramo `cheap/` qui
-            # sotto (introdotta il 2026-11-29 dopo l'incidente Open WebUI:
-            # `cheap/auto` -> 500 "Failed to parse tool call arguments as
-            # JSON" e 4 tentativi identici sul 142), SPOSTATA sul nome nuovo.
-            # Il nome e' un alias di config verso il deployment cheap/auto,
-            # che litellm risolve NEL ROUTER (dopo il pre-call hook): qui
-            # arriva ancora il nome mandato dal client (verificato su 1.113 -
-            # la riscrittura in auth copre solo i router_settings di
-            # key/team), quindi cheap/auto e hybrid-cheap-model possono avere
-            # policy diverse. Nessun gradino locale: se il 142 non risponde,
-            # il PC o synthetic* non sono "il cheap stack", e l'unica rete che
-            # non compete con la macchina che sta gia' servendo e' il cloud
-            # free (regola 2026-11-25). Restano fuori le richieste senza
-            # `messages` (embedding/media): un target CHAT sarebbe 400.
-            data["fallbacks"] = self._cheap_reserves(data)
         elif model.startswith("cheap/"):
-            # NESSUN fallback (richiesta utente 2026-12-07): questo ramo
-            # conteneva la rete di sicurezza `_cheap_reserves` (utente
-            # 2026-11-29); quella catena ora vive sul nome pubblico
-            # `hybrid-cheap-model` (ramo qui sopra: alias di config verso
-            # QUESTO stesso deployment). `cheap/auto` diretto torna a essere
-            # l'endpoint GREZZO del 142: se il Pi o llama-server falliscono,
-            # l'errore arriva al client cosi' com'e'. Dal 2026-11-30 il
-            # prefisso copre solo `cheap/auto` (la wildcard `cheap/*` e' stata
-            # rimossa): il ramo resta perche' un prefisso `cheap/` futuro non
-            # deve ereditare catene di altri stack.
+            # `cheap/auto` e' l'endpoint GREZZO del 142: nessun fallback.
             data["fallbacks"] = []
-        elif model in (HYBRID_PUBLIC, HYBRID_GROUP):
-            # CATENA del gruppo (richiesta utente 2026-12-07):
-            #   syn:large:text > local-model > riserve free > syn:large:vision
-            # Il membro (syn:large:text) e' gia' stato scelto dal router:
-            # qui partono local-model, le riserve free di HYBRID_RESERVE_POOLS
-            # (openrouter/free, ollama-cloud, groq, gemini, cloudflare) e SOLO
-            # DOPO la coda costosa HYBRID_CHAIN_TAIL (syn:large:vision).
-            # Partono SOLO se il membro scelto ha gia' fallito: a quota zero
-            # (402) il membro resta "sano" per litellm (nessun cooldown su
-            # 402) e senza questa catena il cliente vedrebbe il 402 di
-            # synthetic con "no fallback model group was found". Nel corpo
-            # della richiesta servono id CONCRETI: un nome wildcard qui
-            # manderebbe model="*" all'upstream (400), ed e' il motivo per cui
-            # la parte free si calcola a ogni richiesta dai listing in cache.
-            # `media` (image/file/audio/video) filtra i gradini: un text-only
-            # su un file o un'immagine e' un 400 certo, e un locale che ignora
-            # l'allegato risponde 200 senza averlo letto.
-            data["fallbacks"] = self._hybrid_chain(
-                self._estimate_prompt_tokens(data), _request_media(data))
-        elif model in (HYBRID_SMALL_PUBLIC, HYBRID_SMALL_GROUP):
-            # CATENA di hybrid-small-model (richiesta utente 2026-12-07):
-            #   membro (hybrid-small/syn:small:text|vision, scelto per
-            #   capacita') > syn:small:vision > small-model > riserve
-            #   free > syn:large:text > syn:large:vision
-            # Il primo hop e' il RETRY sul gemello VISION: il membro ha gia'
-            # provato la sua variante, quindi l'unico tentativo che aggiunge
-            # qualcosa e' l'altro deployment piccolo (upstream e cooldown
-            # PROPRI), che serve ANCHE il testo ed e' la rete per un allegato
-            # che il classificatore dei media avesse mancato. Poi il locale
-            # small-model (supports_vision: true, serve anche l'immagine), le
-            # riserve free e infine la coda costosa, col grande vision per
-            # ultimo (e' il modello piu' caro dello stack).
-            # Su una richiesta con media i gradini che non DICHIARANO quel
-            # media escono in _can_take (syn:small:text e' supports_vision:
-            # false; syn:large:text dichiara supports_vision: true, quindi
-            # resta anche sulle immagini).
-            media = _request_media(data)
-            order = (HYBRID_SMALL_CHAIN_VISION if "image" in media
-                     else HYBRID_SMALL_CHAIN_TEXT)
-            data["fallbacks"] = self._hybrid_chain(
-                self._estimate_prompt_tokens(data), media,
-                order=order, tail=HYBRID_SMALL_TAIL)
         else:
             # TUTTI gli altri (groq/*, gemini/*, openrouter/*,
-            # openrouter/free, ollama-cloud/*, cheap/auto e qualunque prefisso
-            # futuro): NESSUN fallback (richiesta utente
-            # 2026-10-25: la catch-all "*": ["small-model"] e' stata rimossa).
+            # openrouter/free, ollama-cloud/* e qualunque prefisso futuro):
+            # NESSUN fallback (richiesta utente 2026-10-25: la catch-all
+            # "*": ["small-model"] e' stata rimossa).
             data["fallbacks"] = []
         # --- reasoning_effort: header > body, NESSUN default nostro --------
         # Direttiva utente 2026-12-06 (supera quelle del 2026-12-04/11-14):
@@ -5484,76 +4881,59 @@ class ReasoningClamp(CustomLogger):
         hdr_eff = _header_effort(data)          # header VINCE sul body
         eff = hdr_eff if hdr_eff is not None else body_eff
         data.pop("reasoning_effort", None)
-        if model in HYBRID_ALL:
-            # Il gruppo mescola provider con vocabolari diversi e il membro
-            # (litellm_params.model) lo si scopre solo DOPO la selezione del
-            # router: qui si conserva la richiesta GREZZA nel metadata e la
-            # normalizzazione avviene per-hop in
-            # async_pre_call_deployment_hook (retry e fallback compresi).
-            md = data.get("metadata")
-            if not isinstance(md, dict):
-                md = {}
-                data["metadata"] = md
-            if eff is not None and str(eff).strip():
-                md["rclamp_effort"] = str(eff).strip().lower()
-            if hdr_eff is not None:
-                print(f"[reasoning_clamp] {model}: reasoning_effort "
-                      f"header={hdr_eff} -> normalizzato per-deployment",
-                      flush=True)
+        if model.startswith("groq/"):
+            native = model[len("groq/"):]
+            # solo i modelli reasoning (openai/gpt-oss-*, qwen/*)
+            # accettano reasoning_effort: per gli altri il vocabolario e'
+            # VUOTO -> qualunque valore viene rimosso (400 secco)
+            supported = (_efforts_for(model)
+                         if any(native.startswith(p)
+                                for p in GROQ_REASONING) else ())
+        elif model.startswith("gemini/") or model.startswith("models/"):
+            # verificato 2026-12-06: high/medium/low/minimal/none (xhigh
+            # e max sono 400 secco) -> xhigh/max scendono a "high"
+            supported = _efforts_for(model)
+            if supported is None:
+                supported = ("high", "medium", "low", "minimal", "none")
+        elif model.startswith("synthetic/"):
+            # lista dal listing (reasoning_parameters.efforts); modello
+            # sconosciuto (listing non ancora letto) -> None = passa
+            # inalterato, vale il default del modello
+            supported = _efforts_for(model)
+        elif model.startswith("cloudflare/"):
+            # Workers AI valida PER-MODELLO e risponde 400 secco: senza
+            # lista pubblicata (supported_efforts -> _DYN_EFFORTS) il
+            # parametro NON parte (vale il default Cloudflare)
+            supported = _efforts_for(model) or ()
+        elif model.startswith("qwencloud/"):
+            # Vocabolario dal listing (qwencloud-gw inietta
+            # reasoning_parameters.efforts dai doc QwenCloud): diverso
+            # per modello (qwen3.8 low/medium/xhigh, qwen4-max
+            # low/high/xhigh, glm-5.4 low/high/max, deepseek-v4-pro
+            # high/max, deepseek-v4.1 low/high/max...). Un valore non
+            # supportato upstream e' invalid_parameter_error secco.
+            # - lista presente            -> normalizza sul vocabolario;
+            # - modello nel listing senza lista (_DYN_CTX popolato ma
+            #   _DYN_EFFORTS assente) -> parametro RIMOSSO;
+            # - listing non ancora letto -> None, valore inalterato.
+            supported = _efforts_for(model)
+            if supported is None and model in _DYN_CTX:
+                supported = ()
         else:
-            if model.startswith("groq/"):
-                native = model[len("groq/"):]
-                # solo i modelli reasoning (openai/gpt-oss-*, qwen/*)
-                # accettano reasoning_effort: per gli altri il vocabolario e'
-                # VUOTO -> qualunque valore viene rimosso (400 secco)
-                supported = (_efforts_for(model)
-                             if any(native.startswith(p)
-                                    for p in GROQ_REASONING) else ())
-            elif model.startswith("gemini/") or model.startswith("models/"):
-                # verificato 2026-12-06: high/medium/low/minimal/none (xhigh
-                # e max sono 400 secco) -> xhigh/max scendono a "high"
-                supported = _efforts_for(model)
-                if supported is None:
-                    supported = ("high", "medium", "low", "minimal", "none")
-            elif model.startswith("synthetic/"):
-                # lista dal listing (reasoning_parameters.efforts); modello
-                # sconosciuto (listing non ancora letto) -> None = passa
-                # inalterato, vale il default del modello
-                supported = _efforts_for(model)
-            elif model.startswith("cloudflare/"):
-                # Workers AI valida PER-MODELLO e risponde 400 secco: senza
-                # lista pubblicata (supported_efforts -> _DYN_EFFORTS) il
-                # parametro NON parte (vale il default Cloudflare)
-                supported = _efforts_for(model) or ()
-            elif model.startswith("qwencloud/"):
-                # Vocabolario dal listing (qwencloud-gw inietta
-                # reasoning_parameters.efforts dai doc QwenCloud): diverso
-                # per modello (qwen3.8 low/medium/xhigh, qwen4-max
-                # low/high/xhigh, glm-5.4 low/high/max, deepseek-v4-pro
-                # high/max, deepseek-v4.1 low/high/max...). Un valore non
-                # supportato upstream e' invalid_parameter_error secco.
-                # - lista presente            -> normalizza sul vocabolario;
-                # - modello nel listing senza lista (_DYN_CTX popolato ma
-                #   _DYN_EFFORTS assente) -> parametro RIMOSSO;
-                # - listing non ancora letto -> None, valore inalterato.
-                supported = _efforts_for(model)
-                if supported is None and model in _DYN_CTX:
-                    supported = ()
-            else:
-                # openrouter/*, ollama-cloud/*, modelli locali, prefissi
-                # futuri: vocabolario non dichiarato -> il valore passa
-                # INALTERATO (openrouter documenta max/xhigh/high/medium/
-                # low/minimal/none e non fallisce sui valori sconosciuti)
-                supported = None
-            val, action = _normalize_effort(eff, supported)
-            if val:
-                data["reasoning_effort"] = val
-            if hdr_eff is not None or action not in ("keep", "omit", "pass"):
-                src = "header" if hdr_eff is not None else "body"
-                shown = "-" if eff is None else str(eff).strip()
-                print(f"[reasoning_clamp] {model}: reasoning_effort {src}="
-                      f"{shown} -> {action}{' ' + val if val else ''}",
-                      flush=True)
+            # openrouter/*, ollama-cloud/*, modelli locali, prefissi
+            # futuri: vocabolario non dichiarato -> il valore passa
+            # INALTERATO (openrouter documenta max/xhigh/high/medium/
+            # low/minimal/none e non fallisce sui valori sconosciuti)
+            supported = None
+        val, action = _normalize_effort(eff, supported)
+        if val:
+            data["reasoning_effort"] = val
+        if hdr_eff is not None or action not in ("keep", "omit", "pass"):
+            src = "header" if hdr_eff is not None else "body"
+            shown = "-" if eff is None else str(eff).strip()
+            print(f"[reasoning_clamp] {model}: reasoning_effort {src}="
+                  f"{shown} -> {action}{' ' + val if val else ''}",
+                  flush=True)
         # --- clamp max_tokens sul contesto del modello di QUESTO tentativo ---
         self._clamp_output(data, model)
         return data
@@ -5605,21 +4985,14 @@ class ReasoningClamp(CustomLogger):
     async def async_pre_call_deployment_hook(self, kwargs, call_type=None):
         """reasoning_effort sul modello CONCRETO dell'hop (retry e fallback).
 
-        Per i gruppi (hybrid-model, hybrid-small-model) il pre_call_hook vede
-        solo il nome PUBBLICO: qui il router ha gia' scelto il deployment e
-        ``kwargs["model"]`` e' il suo litellm_params.model (es.
-        "openai/syn:large:text"). Stessa normalizzazione del pre_call_hook,
-        ma sul vocabolario del membro vero: xhigh/max -> massimo valido di
-        QUEL provider, token sconosciuto -> parametro rimosso, idempotente.
-        Senza alcun valore richiesto non tocca nulla (vale il default del
-        modello). Per le richieste non-gruppo e' un secondo passaggio sullo
-        stesso valore: "keep" e nessuna modifica.
+        Qui ``kwargs["model"]`` e' il modello concreto del deployment (es.
+        "openai/syn:large:text"); normalizza il valore sul vocabolario del
+        provider: xhigh/max -> massimo valido, token sconosciuto -> parametro
+        rimosso, idempotente. Senza alcun valore richiesto non tocca nulla.
         """
         if not isinstance(kwargs, dict):
             return None
         req = kwargs.get("reasoning_effort")
-        if req is None:
-            req = _meta_effort(kwargs)
         if not req:
             return None
         concrete = str(kwargs.get("model") or "")
@@ -5659,351 +5032,9 @@ class ReasoningClamp(CustomLogger):
         """
         kind = _quar_failure_kind(original_exception)
         requested = str((request_data or {}).get("model") or "")
-        # Il GRUPPO non si mette mai in quarantena: qui `model` e' il nome che
-        # il cliente ha chiamato (hybrid-model), e quarantenarlo nasconderebbe
-        # dalla listing il punto di ingresso pubblico, mentre il gruppo ha
-        # ancora membri sani. Il membro che ha fallito si segna a parte, con
-        # il suo nome concreto (vedi async_post_call_failure_deployment_hook).
-        # Stessa regola per l'alias hybrid-cheap-model: il backend dietro e' il
-        # 142, e quarantenare il nome pubblico mentre il Pi e' solo occupato lo
-        # farebbe sparire dalle UI (ENTRYPOINT_NAMES).
-        if kind and requested not in ENTRYPOINT_NAMES:
+        if kind:
             _quar_note_fail(requested, kind)
         return None
-
-    async def async_post_call_failure_deployment_hook(
-        self, request_data, exception, call_type, fallback_depth=None,
-    ):
-        """MEMORIA del quota (402) per il SINGOLO tentativo di deployment.
-
-        `async_post_call_failure_hook` e' a livello di RICHIESTA e arriva solo
-        quando la richiesta fallisce in modo definitivo: con la catena di
-        ripiego del gruppo, un hybrid-model a quota esaurita viene servito da
-        local-model e per il cliente e' un successo -> nessun hook, e il membro
-        esausto verrebbe riprovato a ogni richiesta (round-trip di 402 ogni
-        volta). Questo hook invece gira per OGNI tentativo fallito (primo
-        tentativo, retry e ogni hop della catena), quindi il 402 viene registrato
-        anche quando la richiesta poi riesce.
-
-        Prende il nome CONCRETO dell'upstream: `exception.model` (cosa che
-        litellm mette sull'eccezione: es. "openai/syn:large:text"), con
-        `request_data["model"]` come riserva. Non solleva nulla e non tocca
-        l'eccezione: litellm ne passa una copia apposta."""
-        try:
-            if getattr(exception, "status_code", None) == 402:
-                _quota_note(getattr(exception, "model", "")
-                            or (request_data or {}).get("model") or "")
-        except Exception:
-            pass
-        return None
-
-    def _hybrid_chain(self, needed_tokens, media=frozenset(), order=None, tail=None):
-        """CATENA di ripiego di un gruppo: i NOSTRI modelli, poi le riserve free,
-        poi la coda costosa.
-
-        `media` = i KIND di media della richiesta (_request_media): image /
-        file / audio / video. Ogni gradino deve DICHIARARE di accettare OGNI
-        kind presente (_can_take): il silenzio non e' una promessa. Un
-        text-only su un file o un'immagine e' un 400 certo, e un locale che
-        ignora l'allegato risponde 200 SENZA averlo letto (misurato
-        2026-12-07): meglio nessuna catena che una risposta sbagliata.
-
-        `order` = i gradini del gruppo PRIMA delle riserve free (default:
-        HYBRID_CHAIN_TEXT/VISION, identici dal 2026-12-07 - il locale).
-        `tail` = la coda DOPO le riserve free (default HYBRID_CHAIN_TAIL:
-        syn:large:vision). hybrid-small-model passa HYBRID_SMALL_CHAIN_TEXT
-        oppure HYBRID_SMALL_CHAIN_VISION + HYBRID_SMALL_TAIL: retry sul
-        gemello vision (syn:small:vision, serve anche il testo), small-model,
-        free, syn:large:text, syn:large:vision (richiesta utente 2026-12-07).
-
-        Un nome si scarta se: e' in quarantena o a quota esaurita (402 recente,
-        _quota_out_name); non dichiara il media della richiesta; oppure il suo
-        contesto reale non contiene prompt + margine (llama-swap ne serve una
-        alla volta e un prompt oltre la finestra e' un 400). Lista vuota vuol
-        dire "nessun ripiego esiste": il router chiude con l'errore del membro
-        scelto."""
-        if order is None:
-            # oggi TEXT e VISION coincidono (il locale); il ramo resta perche'
-            # un giorno le due catene potrebbero tornare asimmetriche
-            order = HYBRID_CHAIN_VISION if media else HYBRID_CHAIN_TEXT
-        tail = HYBRID_CHAIN_TAIL if tail is None else tail
-        head, last = [], []
-        try:
-            with _PROXY_MODELS_LOCK:
-                known = dict(_PROXY_MODELS_CACHE["models"])
-            budget = needed_tokens + self._margin(needed_tokens)
-            for dst, names in ((head, order), (last, tail)):
-                for n in tuple(names):
-                    if _quarantined(n) or _quota_out_name(n):
-                        continue
-                    if not _can_take(n, media):
-                        continue
-                    win = _DYN_CTX.get(n) or known.get(n, (None, None))[0]
-                    if win is not None and win < budget:
-                        continue
-                    dst.append(n)
-        except Exception:
-            # la catena non deve MAI rompere una richiesta: restano le riserve
-            return self._hybrid_reserves(needed_tokens, media)
-        chain = head + self._hybrid_reserves(needed_tokens, media) + last
-        _log_hybrid_chain(chain, media)
-        return chain
-
-    def _hybrid_reserves(self, needed_tokens, media):
-        """Fino a HYBRID_RESERVE_MAX id CONCRETI di riserva free, per UNA
-        richiesta a hybrid-model.
-
-        Le wildcard (openrouter/*, ollama-cloud/*, groq/*, gemini/*,
-        cloudflare/*) non possono essere membri di un routing_group, quindi la
-        riserva si risolve qui, per singola richiesta, sui listing gia' in
-        cache. Si scarta:
-          - i NON-CHAT del listing (embed/whisper/guard/rerank) e i media;
-          - i modelli openrouter a PAGAMENTO (solo ":free"/"openrouter/free");
-          - i quarantenati e chi e' a quota esaurita (402 recente,
-            _quota_out_name: la chiave e' il modello CONCRETO "openai/<id>");
-          - chi non contiene prompt + margine (contesto reale dal listing);
-          - chi non dichiara ESPRESSAMENTE OGNI media della richiesta
-            (_can_take: immagine, file, audio o video). Il silenzio non e' una
-            promessa: cloudflare/groq non espongono le modalita' e un text-only
-            su un file o un'immagine e' un 400 certo.
-        Ordine: i POOL nell'ordine di HYBRID_RESERVE_POOLS (openrouter,
-        ollama-cloud, groq, gemini, cloudflare), e dentro il pool prima
-        "openrouter/free", poi contesto piu' largo, poi tier di costo. Da ogni
-        pool esce UN solo nome: cinque gradini = cinque provider diversi, mai
-        due tentativi sullo stesso provider.
-        Non solleva mai: senza listing torna [] e il gruppo resta senza
-        riserve (comportamento identico a prima)."""
-        try:
-            _ensure_proxy_models_refresher()
-            with _PROXY_MODELS_LOCK:
-                known = dict(_PROXY_MODELS_CACHE["models"])
-            names = list(known)
-            for n in _DYN_CTX:
-                if n not in known:
-                    names.append(n)
-            budget = needed_tokens + self._margin(needed_tokens)
-            per_pool = {p: [] for p in HYBRID_RESERVE_POOLS}
-            for n in names:
-                pool = next((p for p in HYBRID_RESERVE_POOLS
-                             if n.startswith(p)), None)
-                if pool is None:
-                    continue
-                if any(b in n.lower() for b in NON_CHAT_WORKER_SUBSTRINGS):
-                    continue
-                if n.startswith(LLAMA_SWAP_MEDIA_PREFIX):
-                    continue
-                if n.startswith("openrouter/") and not (
-                        n == "openrouter/free" or n.endswith(":free")):
-                    continue
-                if _quarantined(n) or _quota_out_name(n):
-                    continue
-                win = _DYN_CTX.get(n) or known.get(n, (None, None))[0]
-                if win is not None and win < budget:
-                    continue
-                # MEDIA: si accetta solo chi dichiara ESPLICITAMENTE di
-                # accettare OGNI kind della richiesta (immagine, file, audio,
-                # video). Il silenzio NON e' una promessa: cloudflare/groq non
-                # espongono le modalita', e un text-only su un file o
-                # un'immagine e' un 400 certo.
-                if media and not _can_take(n, media):
-                    continue
-                per_pool[pool].append(n)
-            out = []
-            for pool in HYBRID_RESERVE_POOLS:
-                cands = per_pool[pool]
-                if not cands:
-                    continue
-                # "openrouter/free" per primo nel suo pool: e' il meta-router
-                # gratuito che sceglie da solo il miglior modello free
-                # disponibile lato OpenRouter (richiesta esplicita dell'utente).
-                cands.sort(key=lambda n: (
-                    0 if n == "openrouter/free" else 1,
-                    -(_DYN_CTX.get(n) or known.get(n, (0, None))[0] or 0),
-                    _model_tier(n),
-                ))
-                out.append(cands[0])
-                if len(out) >= HYBRID_RESERVE_MAX:
-                    break
-            return out
-        except Exception:
-            return []
-
-    def _cheap_reserves(self, data):
-        """Riserve free per UNA richiesta al nome PUBBLICO del cheap stack
-        (`hybrid-cheap-model`, alias di config -> deployment cheap/auto;
-        richiesta utente 2026-12-07 - fino al 2026-12-06 la stessa catena
-        stava sul ramo `cheap/`, che ora non ripiega piu'). Riusa
-        `_hybrid_reserves`: stessa scelta per-request dai listing in cache
-        (openrouter/free, ollama-cloud, groq, gemini, cloudflare - un nome per
-        pool, i gratuiti soltanto), stesso filtro di contesto e di media
-        (immagine/file/audio/video: solo chi li dichiara).
-
-        Cosa NON deve passare di qui:
-          - le richieste senza `messages` (embedding: `input`; media): un
-            modello CHAT su /v1/embeddings o /v1/audio e' un 400 certo;
-          - i nomi non-chat (filtro NON_CHAT_WORKER_SUBSTRINGS): dal
-            2026-11-30 il 142 espone solo `cheap/auto`, ma la guardia resta
-            per i nomi embedding/media che arrivassero in futuro.
-        Non solleva mai: senza listing torna [] e la richiesta resta senza
-        ripiego, esattamente come prima."""
-        try:
-            if not isinstance(data.get("messages"), list):
-                return []
-            model = str(data.get("model") or "").lower()
-            if any(b in model for b in NON_CHAT_WORKER_SUBSTRINGS):
-                return []
-            return self._hybrid_reserves(self._estimate_prompt_tokens(data),
-                                         _request_media(data))
-        except Exception:
-            return []
-
-    async def async_filter_deployments(self, model, healthy_deployments,
-                                       messages=None, request_kwargs=None,
-                                       parent_otel_span=None):
-        """TIER di hybrid-model: qualita' prima, split per carico.
-
-        litellm invoca questo hook PRIMA della strategia del gruppo
-        (callback_filters stage, verificato su 1.111) e il risultato VINCOLA
-        la scelta. Ordine FISSO, NESSUNA rotazione (era _HYBRID_RR: cambiava
-        modello a ogni turno e uccideva il prompt caching):
-          tier 1 = syn:large:text, local-model              (qualita' prima)
-          tier 2 = syn:small:text                (richiesta di TESTO)
-                   syn:small:vision, small-model (richiesta con IMMAGINE)
-        Si restituisce il tier 1 se almeno un membro e' sano, altrimenti il
-        tier 2 (il tier 2 NON e' uno spill per carico: e' il ripiego di
-        qualita' quando il tier 1 e' giu', e cambia con la capacita' della
-        richiesta - richiesta utente 2026-11-24). gemini-flash-latest non e'
-        piu' un membro: e' una riserva free dinamica (pool "gemini/").
-        DENTRO il tier 1, a carico ZERO, si restituisce la lista: least-busy
-        prende il PRIMO (syn:large:text) -> stessa conversazione, stesso
-        modello, prompt caching preservato. Appena il primario ha carico
-        in-flight il filtro RESTRINGE la lista al vincitore di
-        (in-flight + 1) / HYBRID_SPLIT_WEIGHTS: 60/40 -> split pesato sotto
-        concorrenza, con il primario comunque davanti. Il carico arriva dalle
-        chiavi che least-busy stesso mantiene, mai da un contatore nostro.
-
-        L'ordine del tier e' imposto QUI (by_name sull'ordine delle costanti),
-        NON ereditato da healthy_deployments: litellm li elenca nell'ordine
-        della config (local-model prima di syn:large:text), e fidarsi di
-        quell'ordine renderebbe local il primario.
-
-        Replica inoltre il pre-filtro vision nativo per i membri che
-        dichiarano supports_vision: False (syn:small:text): una richiesta con
-        immagine non deve mai finirci.
-
-        Fail-open su qualunque errore o per qualunque modello diverso: un
-        filtro non deve MAI rompere una richiesta."""
-        try:
-            # litellm risolve il model_group_alias PRIMA della selezione: qui
-            # arriva il nome del GRUPPO. Si accetta anche il nome pubblico per
-            # robustezza (se un giorno l'alias sparisce dalla config).
-            if str(model or "") not in HYBRID_ALL:
-                return healthy_deployments
-            deps = [d for d in (healthy_deployments or [])
-                    if isinstance(d, dict)]
-            if not deps:
-                return healthy_deployments
-            # Membri a QUOTA ESAURITA (402 recente, vedi _QUOTA_OUT): litellm
-            # NON raffredda un deployment su 402, quindi least-busy continuerebbe
-            # a scegliere il membro senza credito e ogni richiesta pagherebbe il
-            # round-trip del 402 prima della catena. Scartandoli qui il tier resta
-            # formato dai membri che possono rispondere davvero (a quota zero di
-            # solito sopravvive solo il locale). Se si scartano TUTTI si riparte
-            # dalla lista originale: meglio un tentativo in piu' che una richiesta
-            # senza membri.
-            alive = [d for d in deps
-                     if not _quota_out((d.get("litellm_params") or {})
-                                       .get("model") or "")]
-            if alive:
-                deps = alive
-            # CAPACITA': il membro deve DICHIARARE OGNI kind di media della
-            # richiesta (immagine, file, audio, video). Prima si guardava solo
-            # l'immagine (supports_vision is False): un file o un audio
-            # poteva finire su un membro text-only, che rispondeva 400. E con
-            # quel kind la catena restava VUOTA (_can_take pretende i supporti
-            # dichiarati, e supports_pdf_input non lo dichiara nessuno),
-            # quindi nessun ripiego: l'errore del membro arrivava al client
-            # (incidente AiderDesk 2026-12-07). Qui si sceglie il membro con
-            # l'elenco VERO dei media, non solo la vision.
-            media = _request_media(
-                messages if messages is not None else request_kwargs)
-            wants_image = "image" in media
-            eligible = [
-                d for d in deps
-                if _can_take(str(d.get("model_name") or ""), media,
-                             d.get("model_info") or {})
-            ]
-            if not eligible:
-                # Nessun membro dichiara i media della richiesta: meglio un
-                # tentativo in piu' che una richiesta senza membri (fail-open
-                # come prima), ma lo si dice UNA volta per combinazione.
-                _media_warn_once(str(model or ""), media)
-                return deps
-            by_name = {str(d.get("model_name") or ""): d for d in eligible}
-
-            def _ordered(order):
-                # ordine = PRIORITA' delle costanti, non quello della config
-                return [by_name[n] for n in order if n in by_name]
-
-            if str(model or "") in (HYBRID_SMALL_GROUP, HYBRID_SMALL_PUBLIC):
-                # hybrid-small-model (utente 2026-12-03): UN solo tier, scelto
-                # dalla CAPACITA' della richiesta - syn:small:text sul testo,
-                # syn:small:vision su una richiesta con immagine (il filtro
-                # nativo/qui sopra ha gia' scartato il text-only se ci sono
-                # immagini). Piccoli senza tier di qualita' sopra: non ci sono
-                # syn:large:text ne' local-model. Nessuno split pesato (nessun
-                # peso in HYBRID_SPLIT_WEIGHTS per questi nomi): la priorita'
-                # resta STRETTA, a carico zero least-busy prende il primo indice
-                # e la conversazione resta sullo stesso modello (caching
-                # intatto); gli altri gradini - small-model, poi le riserve free
-                # - appartengono alla catena per-request, non alla selezione.
-                chosen = _ordered(HYBRID_SMALL_VISION if wants_image
-                                  else HYBRID_SMALL_TEXT) or eligible
-                state = (len(chosen), len(eligible))
-                if state != _HYBRID_TIER_STATE[0]:
-                    _HYBRID_TIER_STATE[0] = state
-                    print(f"[reasoning_clamp] {HYBRID_SMALL_PUBLIC}: membro "
-                          f"{str(chosen[0].get('model_name') or '?')} su "
-                          f"{len(eligible)} sani "
-                          f"({'vision' if wants_image else 'testo'})",
-                          flush=True)
-                return chosen
-
-            tier1 = _ordered(HYBRID_TIER1)
-            # Il tier 2 dipende dalla CAPACITA' della richiesta (utente
-            # 2026-11-24): testo -> syn:small:text; immagine ->
-            # syn:small:vision, small-model.
-            tier2 = _ordered(HYBRID_TIER2_VISION if wants_image
-                             else HYBRID_TIER2_TEXT)
-            chosen = tier1 or tier2 or eligible
-            if len(tier1) > 1:
-                # split pesato SOLO a carico reale: a in-flight 0 la lista
-                # resta intera e least-busy prende il primario (finche' non
-                # arriva una richiesta concorrente il caching e' salvo)
-                inflight = _hybrid_inflight(tier1)
-                if inflight and any(inflight.values()):
-                    pick = _hybrid_weighted_pick(tier1, inflight)
-                    if pick is not None:
-                        if pick is not tier1[0]:
-                            print(f"[reasoning_clamp] {HYBRID_PUBLIC}: split "
-                                  f"pesato -> "
-                                  f"{str(pick.get('model_name') or '?')} "
-                                  f"(in-flight "
-                                  f"{_hybrid_inflight_summary(tier1, inflight)}"
-                                  f")", flush=True)
-                        chosen = [pick]
-            state = (len(tier1), len(eligible))
-            if state != _HYBRID_TIER_STATE[0]:
-                _HYBRID_TIER_STATE[0] = state
-                print(f"[reasoning_clamp] {HYBRID_PUBLIC}: "
-                      f"{len(tier1)}/{len(eligible)} membri tier1 sani -> "
-                      + ("qualita' prima (syn:large/local)" if tier1
-                         else "tier1 ESAURITO, spill al tier 2 "
-                              + ("vision" if wants_image else "testo")),
-                      flush=True)
-            return chosen
-        except Exception:
-            return healthy_deployments
 
     async def async_filter_listed_models(self, user_api_key_dict, model_names):
         """Nasconde i modelli in quarantena dalle listing.
@@ -6015,29 +5046,16 @@ class ReasoningClamp(CustomLogger):
         l'orologio) e chi ha bisogno di quel modello puo' ancora chiederlo
         esplicitamente: qui si toglie solo dalla VETRINA.
         """
-        # NOTA: NON nascondere HYBRID_GROUP qui. litellm espande la richiesta
-        # anche agli ALIAS il cui target e' nascosto
-        # (_names_hidden_by_listing_callbacks), quindi nascondere il gruppo
-        # faceva sparire hybrid-model da /v1/models (misurato): il nome
-        # interno resta visibile, e' solo una entry in piu'.
         quar = {n for n in model_names if _quarantined(n)}
-        # Membri INTERNI del pool piccolo (INTERNAL_LISTING_HIDDEN): non sono
-        # modelli pubblici, la vetrina e' il gruppo. Si tolgono SOLO loro: il
-        # nome del gruppo e i nomi pubblici restano, perche' nascondere il
-        # target di un alias lo fa sparire dalla listing (nota sopra).
-        hidden = quar | INTERNAL_LISTING_HIDDEN
-        if not hidden:
+        if not quar:
             return model_names
-        # log solo quando l'insieme delle QUARANTENE cambia: /v1/models viene
-        # interrogato di continuo dalle UI e un print per chiamata sarebbe
-        # rumore (i membri interni sono fissi, non meritano una riga)
         if quar != _QUAR_LAST_HIDDEN[0]:
             _QUAR_LAST_HIDDEN[0] = quar
             shown = ", ".join(sorted(quar)[:5])
             more = "..." if len(quar) > 5 else ""
             print(f"[reasoning_clamp] listing: {len(quar)} modelli in "
                   f"quarantena nascosti ({shown}{more})", flush=True)
-        return [n for n in model_names if n not in hidden]
+        return [n for n in model_names if n not in quar]
 
     async def async_post_call_success_hook(
         self, data, user_api_key_dict, response

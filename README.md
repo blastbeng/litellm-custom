@@ -292,164 +292,40 @@ models: PC off → 503 in ~2s, huge model loading → up to 30 min.
 ## Fallback policy
 
 **`small-model` is not the universal fallback any more** (user request
-2026-10-25, still true for every chain not listed below). It remains a
-standalone model that can be called directly with **no** fallback. Since
-2026-11-24 it is the **local step** of two chains only:
+2026-10-25). It remains a standalone model called directly with **no**
+fallback; since 2026-11-24 it is the **local step** of two chains only:
 `synthetic/syn:small:text` and `synthetic/syn:small:vision` (identical
-chains). Since 2026-12-07 (user request) it is a hop of `hybrid-small-model`
-only — `syn:small:vision`, then `small-model` — and it left `hybrid-model`
-entirely on 2026-12-06 (no longer a member, no longer a chain step). When a
-chain is exhausted, the upstream error reaches the client unchanged.
+chains). When a chain is exhausted, the upstream error reaches the client
+unchanged.
 
-Chain **2026-12-07**: the first hop after the member is a **retry on the
-vision twin** (`syn:small:vision`) — the member already tried its own variant
-(`syn:small:text` on text, `syn:small:vision` on image), so repeating the same
-model would add nothing. `syn:small:vision` is the only other small
-deployment (different upstream, **own** cooldown) and serves text too: on a
-text request it is the net that saves a request whose attachment the media
-classifier missed (a text-only model would answer 400).
+Chains (per-request, implemented in `reasoning_clamp.py`):
 
-Group chains since **2026-12-07** (user request), after the member chosen by
-the router, in order:
-
-* `hybrid-model`: `syn:large:text` (member) → `local-model` → free reserves →
-  `syn:large:vision` (last resort, the most expensive model of the stack).
-* `hybrid-small-model`: text requests start on `syn:small:text` (member) and
-  image requests on `syn:small:vision` (member) → `syn:small:vision` (retry)
-  → `small-model` → free reserves → `syn:large:text` → `syn:large:vision`. On
-  a media request every step that does not declare that media is dropped by
-  the filter below (so `syn:small:text` never enters an image request).
-
-`HYBRID_CHAIN_TEXT`/`HYBRID_CHAIN_VISION` both are `local-model` now (they
-differ only if the two chains diverge again); the expensive tail is
-`HYBRID_CHAIN_TAIL` / `HYBRID_SMALL_TAIL`.
-
-### Media (image, file, audio, video) in the chains
-
-Since **2026-12-07** the chains are **media-aware**, and there are two layers:
-
-1. **`_request_media()`** classifies what the request carries — `image`,
-   `file` (chat `file`, Responses `input_file`, Anthropic `document`),
-   `audio`, `video` — sniffing the data-URL MIME too (a PDF inside
-   `image_url` is a *file*, not an image). Before this, only `image_url` /
-   `input_image` were seen: a `file` part was classified as text, the
-   text-only member was chosen and every hop rejected it.
-2. **`_can_take()` / `_declares_media()`** drop any chain step that does not
-   **explicitly** declare that media (`supports_vision`,
-   `supports_pdf_input`, `supports_audio_input`, `supports_video_input` in
-   `model_info`, or the listing modalities in `_DYN_MEDIA`). Silence is not a
-   promise: `cloudflare`/`groq` publish no modalities, and a text-only model
-   on a file/image is a guaranteed 400. `syn:large:vision` therefore
-   **must** keep `supports_vision: true` in `config.yaml`, or the tail is
-   dropped exactly when an image needs it.
-
-**Image parts are normalized before the call** (`_inline_file_parts`,
-pre-call hook, since 2026-12-07). AiderDesk sends an uploaded PNG as
-`image_url` with `data:application/octet-stream`; every upstream rejects it
-(`Image type application/octet-stream not supported`). The hook now sniffs the
-**magic bytes** (`png/jpeg/gif/webp/bmp/tiff`), rewrites the data-URL MIME and
-leaves a real image part for the vision models. A document inside an
-`image_url` (PDF/text) becomes text, a binary becomes an honest note. This
-also keeps `_request_media()` honest: an `image_url`/`input_image` part is
-`image` unless its MIME is a **document**, so `file` (which no deployment
-declares via `supports_pdf_input`) no longer sneaks into an image request and
-empties the chain.
-
-**Files are inlined before the call** (`_inline_file_parts`, pre-call hook).
-No upstream of this stack reads a `file`/`input_file`/`document` part —
-measured 2026-12-07 with one 44-byte `.py` sent as `application/octet-stream`:
-synthetic → 400 `Input contains unsupported content types`; llama-server chat
-→ **200 with the attachment silently dropped**; llama-server `/v1/responses` →
-400 `content parts of type 'input_file' are not supported (text and images
-are)`; openrouter → 402 (`$0.50` balance required for files); gemini /
-cloudflare / groq → 400. So the hook turns the part into **text** (PDF via
-`pypdf`, text files as-is, an `image/*` payload into a real image part) or,
-when it cannot be read, into an honest `<file name=... type=... bytes=...>`
-note. After that the request is plain text and *any* model — text-only
-included — serves it; there is no `supports_pdf_input` step to hunt for,
-because none declares it.
-
-Local Ollama was **removed from the whole stack**: its model from the
-`syn:small:*` chains on 2026-11-24 (user request: "we use just small-model from
-llama-swap"), then the last remnants — the `ollama/*` wildcard and the
-`ollama-gate` / `ollama-gw` services — on **2026-11-25**. There is no local
-Ollama endpoint left anywhere in this stack.
-**`ollama-cloud/*` (ollama.com) is a separate cloud provider**, never routed
-through a local gateway, and is untouched.
-
-The cheap stack on the Orange Pi (`cheap/auto`, plus `embedding-model-cheap`)
-is **not** part of any chat chain: it is an extra set of endpoints (user
-request 2026-11-25 explicitly rejected a `hybrid-model` hop: a 16384-token
-context and a slow CPU must not delay the cloud fallbacks). Since 2026-11-30
-the wildcard is gone and only the orchestrator is exposed (user request).
-Since **2026-12-07** (user request) the free-reserve chain that protected
-`cheap/auto` was **moved**, not duplicated, onto the public alias
-`hybrid-cheap-model`: the alias starts on the Pi and only on failure hops to
-the free cloud pools, while `cheap/auto` called directly is the **raw**
-endpoint with no fallback. See *Hybrid cheap model* below.
-
-- **`synthetic/*`** → **no fallback** (user request 2026-10-28: `local-model`
-  removed from every `synthetic/*` chain, right after `small-model` on
-  2026-10-25). Only the three exact chains below remain.
-- **`synthetic/syn:small:text`** → **`small-model`** →
-  **`openrouter/free`** (user request 2026-11-24; since 2026-10-14
-  `syn:small:vision` has the *identical* chain).
-  `small-model` (llama-swap on the same PC, behind `llama-gate`, one request at
-  a time) comes **first**: it answers when the cloud is out of quota or 429s,
+- **`synthetic/*`** → **no fallback** (user request 2026-10-28). Only the
+  exact chains below remain.
+- **`synthetic/syn:small:text`** → **`small-model`** → **`openrouter/free`**
+  (user request 2026-11-24; `syn:small:vision` has the *identical* chain).
+  `small-model` (llama-swap on the PC, behind `llama-gate`, one request at a
+  time) comes **first**: it answers when the cloud is out of quota or 429s,
   and 503s in ~2s when the PC is off, so the free cloud step is reached
-  immediately. Its real context is 65536 (since 2026-12-06; 81920/98304
-  earlier the same day, 196608 before), so
-  a larger prompt can 400 here —
-  one wasted hop, the chain continues. The **free cloud** model is the safety
-  net. `small-model` is a plain config deployment; `openrouter/free` is a
-  **concrete name resolved by the `openrouter/*` wildcard** in the model_list
-  (litellm `get_model_list` → `_get_wildcard_deployments` →
-  `PatternMatchRouter.route`), **not** a fictional prefix.
-- **`synthetic/syn:small:vision`** → **`small-model`** →
-  **`openrouter/free`** — the *identical* chain of
-  `synthetic/syn:small:text` (user request 2026-10-14: same steps, same order;
-  defined as an alias so the two cannot diverge again). `small-model` declares
+  immediately. Its real context is 65536. `openrouter/free` is a concrete
+  name resolved by the `openrouter/*` wildcard in the model_list.
+- **`synthetic/syn:small:vision`** → **`small-model`** → **`openrouter/free`**
+  — identical to `syn:small:text`; `small-model` declares
   `supports_vision: true`, so the local step serves vision input too.
-- **`synthetic/hf:nomic-ai/nomic-embed-text-v1.5`** (embedding served by
-  synthetic.new on `/v1/embeddings`, user request 2026-10-04) →
-  **`embedding-model`** (llama-swap: Qwen3-Embedding-0.6b on CPU, context
-  4096, 1024-dim vectors, same `llama-gate` as the other local models). Single target: the
-  other llama-swap models are chat models and would 400 on an embeddings
-  request, so there is no further step.
-- **`local-model`** itself (requested directly) → **no fallback** (user
-  request 2026-10-25: `small-model` removed from every chain).
-- **`small-model`** (requested directly) → **no fallback of its own**: it is a
-  *step* of the chains above, not a chain owner, so a call addressed to it
-  never hops.
+- **`synthetic/hf:nomic-ai/nomic-embed-text-v1.5`** → **`embedding-model`**
+  (llama-swap: Qwen3-Embedding-0.6b on CPU, context 4096, 1024-dim vectors).
+- **`local-model`** (requested directly) → **no fallback**.
+- **`small-model`** (requested directly) → **no fallback**: it is a *step* of
+  the chains above, not a chain owner.
 - **`embedding-model`** (requested directly) → **`embedding-model-cheap`**
-  (user request 2026-11-25): the *same* model (Qwen3-Embedding-0.6B,
-  1024-dim) served by the Orange Pi, so embeddings keep working while the PC
-  is off. Still an embedding-only target — a chat model would 400. This is
-  also wired statically in `router_settings.fallbacks` because the Redis
-  semantic cache embeds from an **internal** `aembedding()` call with no
-  per-request kwargs: see *Semantic cache* below.
-- **`hybrid-cheap-model`** (public alias → `cheap/auto`, user request
-  2026-12-07) → **`cheap/auto`** (Orange Pi orchestrator, 16384) → **free
-  reserves** (`_cheap_reserves`: one healthy free name per pool —
-  `openrouter/free`, `ollama-cloud`, `groq`, `gemini`, `cloudflare`). This is
-  the chain that until 2026-12-06 lived on the `cheap/` prefix (introduced
-  2026-11-29 after the Open WebUI incident: `cheap/auto` → llama-server 500
-  "Failed to parse tool call arguments as JSON" and four identical retries on
-  the Pi): a dead Pi or a llama-server 500 no longer reaches the client.
+  (user request 2026-11-25): same model on the Orange Pi, so embeddings keep
+  working while the PC is off. Also wired statically in
+  `router_settings.fallbacks` for the Redis semantic cache.
 - **`cheap/auto`** (Orange Pi orchestrator, called directly) → **no
-  fallback**: since 2026-12-07 it is the **raw** endpoint of the Pi (user
-  request) — the reserve chain moved to `hybrid-cheap-model` above, so a
-  failure surfaces to the client unchanged.
+  fallback**: raw endpoint of the Pi, errors surface to the client unchanged.
 - **`llama-swap/*` media models** (`img-*`, `vid-*`, `tts-*`, `music-*`) →
-  **no fallback at all** (user request 2026-10-16). An image, a video, a
-  speech sample or a music track cannot be produced by a chat model, so any
-  hop in a chain could only 400 upstream — and would silently turn a failed
-  generation into a bogus chat answer. The callback returns `[]` for **every**
-  `llama-swap/...` name, so no config catch-all can pull in a chat model (the
-  per-request `fallbacks: []` overrides it); a generation error surfaces as-is.
-  The same prefix check keeps these models out of the context-cascade
-  **worker pool** (`_worker_pool`), where their local-hardware tier would
-  otherwise rank them first as compression workers.
+  **no fallback at all** (user request 2026-10-16): a chat model cannot serve
+  an image/video/audio request and would 400 upstream.
 - **Everything else** (`groq/*`, `gemini/*`, `cloudflare/*`, `qwencloud/*`,
   `openrouter/*`, `openrouter/free`, `ollama-cloud/*`, and any future prefix)
   → **no fallback**.
@@ -461,208 +337,6 @@ via **per-request** `litellm_params.fallbacks`, which override the config
 list (`router.py`: `kwargs.get("fallbacks", self.fallbacks)`).
 The config catch-all `"*": ["small-model"]` was **removed** (2026-10-25); the
 callback sets an explicit `fallbacks` list (often empty) on every request.
-
-## Hybrid model (`hybrid-model`)
-
-One endpoint that spreads the load over four deployments, **quality-first**
-(`small-model` left the pool on 2026-12-06, user request):
-
-| Member | Context (input) | Vision | Priority |
-|---|---|---|---|
-| `synthetic/syn:large:text` | 524288 | yes | tier 1 — primary |
-| `local-model` | 196608 | yes | tier 1 — secondary (only while the PC is online/healthy) |
-| `synthetic/syn:small:text` | 196608 | **no** | tier 2 — text requests only (no healthy tier 1) |
-| `synthetic/syn:small:vision` | 262144 | yes | tier 2 — image requests |
-
-Tier 2 is **capability-dependent** (user request 2026-11-24). Text requests:
-`syn:small:text`. Image requests: `syn:small:vision`. Tier 1
-is not skipped for images — both its members declare `supports_vision: true`,
-so quality still goes first and the vision branch takes over when tier 1 is
-down or out of quota. `gemini/models/gemini-flash-latest` is **no longer a
-member**: it comes back as a dynamic free reserve from the `gemini/` pool.
-
-**Group name vs public name.** `router_settings.routing_groups` defines a
-`hybrid-model-pool` group (`routing_strategy: least-busy`) and
-`router_settings.model_group_alias` maps the public name
-`hybrid-model → hybrid-model-pool`. The split is required by the listings:
-`/model/info` — the endpoint **AiderDesk** reads to enumerate models — only
-contains deployments (`registry.all()`) and **alias rows**; a routing group
-never shows up there. With the public name on the group, `hybrid-model` existed
-in `/v1/models` (OpenWebUI lists it) but was invisible to AiderDesk. A group
-whose name is also a deployment or alias is *shadowed* by it (litellm warns
-`group_name ... is shadowed ... not callable until renamed`), and a self-alias
-emits no rows at all — measured on 1.111.
-
-**Tiers are callback policy, not `routing_strategy: priority`.** The native
-priority strategy picks **at random** inside a tier and forbids
-`routing_strategy_args`, so the tier is chosen by
-`async_filter_deployments` in `reasoning_clamp.py`: while at least one tier-1
-member (`syn:large:text`, `local-model`) is healthy the filter returns only
-those, **ordered by priority**; the tier-2 members above (text or vision set,
-depending on the request) enter only when no tier-1 member is healthy (log:
-`[reasoning_clamp] hybrid-model: N/M membri tier1 sani ... spill al tier 2
-testo|vision`). Tier 2 is a
-**quality fallback, not a load spill**: overlapping requests never push a
-conversation onto a *smaller* model, they only split inside tier 1. The order is imposed
-in the filter (`by_name` over the priority tuples), never inherited from
-`healthy_deployments`: litellm lists them in *config* order, and depending on
-that order — rather than on `HYBRID_TIER1` — is how `local-model` would end up
-the primary by accident. The same hook drops
-deployments declaring `supports_vision: false` (`syn:small:text`) when the
-request carries an image; the filter receives the **group** name (litellm
-resolves the alias before selection).
-
-**No rotation: affinity when idle, weighted split under load.** Two rules,
-both in `async_filter_deployments`:
-
-* **Idle (in-flight counts all 0)** — the filter returns the whole tier and
-  `least-busy` picks the *first* minimum in `_least_busy_index()`
-  (`litellm/router_strategy/least_busy.py`). Sequential traffic — the normal
-  coding-agent case — therefore always lands on `syn:large:text`, so **every
-  turn of a conversation stays on the primary** and its prompt cache stays
-  warm. The old per-request rotation (`_HYBRID_RR`) distributed ties but
-  changed the model on every turn, which is exactly what broke prompt caching
-  and re-billed full prompts; it has been removed.
-* **Busy (at least one in-flight count > 0)** — the filter **narrows the list
-  to a single winner**: the minimum of `(in-flight + 1) / weight`, with
-  `HYBRID_SPLIT_WEIGHTS = {syn:large:text: 0.6, local-model: 0.4}`. Two
-  overlapping requests therefore go one each, three go 2+1, and sustained
-  concurrency converges to **60/40** in favour of the primary. `least-busy`
-  still does the accounting, so retries, cooldowns and streaming completions
-  behave exactly as before.
-
-The in-flight numbers are **read, not maintained**: `_hybrid_inflight()` reads
-the same `{group}_request_count:{deployment_id}` keys that `least-busy` itself
-increments (`local_only`, single uvicorn worker), so there is no counter of our
-own to drift and no completion hook to get wrong when a stream is cancelled. If
-the cache is unreachable the filter returns the plain tier (fail-open) and
-`least-busy` splits evenly as before. When the filter does pick the secondary,
-it logs
-`[reasoning_clamp] hybrid-model: split pesato -> local-model (in-flight
-syn:large:text=1, local-model=0)`.
-
-**Group context is pinned to 196608** (`PINNED_CONTEXT`), the smallest real
-member window: `/v1/models` reports the *widest* limit of a group (and here it
-reports 196608/131072 via `register_model`, the group's real ceiling), while
-`/model/info` reports the *narrowest* across the alias rows (196608/131072) —
-the same honest number for compaction. Sizing the cascade on 524288 would push prompts past
-`syn:small:text`'s window and produce 400s upstream.
-
-**Compaction chain**: `small-model` then `synthetic/syn:small:text`
-(`COMPACTOR_OVERRIDE`) — the local worker first, the synthetic one when the PC
-is off.
-
-**Free reserves** — pools `openrouter/*` (free ids only: `openrouter/free` or
-`*:free`), `ollama-cloud/*`, `groq/*`, `gemini/*`, `cloudflare/*`, in that
-order — are **not** group members (a wildcard member resolves to the literal
-pattern and sends `model="*"` upstream, a 400). `reasoning_clamp` picks **one
-healthy concrete id per pool** per request (skipping quarantined models, 402
-quota-out models, non-chat/media models, contexts too small for the prompt and
-models that do not declare vision on an image request), so the reserve ladder
-is five different providers instead of five ids of the same one, and passes
-them as **per-request `fallbacks`**: they only fire once the whole group is
-exhausted. The chain in front of them is `local-model` (the same for text,
-image and file requests); **after** the reserves comes `syn:large:vision` —
-the last resort, the most expensive model of the stack (user request
-2026-12-07). `syn:small:text` and `small-model` are not steps of this chain
-any more (they left on 2026-12-06).
-
-**Cooldowns**: every member carries `allowed_fails_policy` (503/429/timeout/
-5xx → 1 allowed fail) and `cooldown_time: 45`, so one infrastructure failure
-moves the request to another member instead of burning the global retries on a
-dead one.
-
-## Hybrid small model (`hybrid-small-model`)
-
-Smaller variant of the group above (user request 2026-12-03): same machinery
-(internal `routing_group` + public alias, priority imposed by
-`async_filter_deployments`, per-request free reserves), but **without**
-`syn:large:text` and **without** `local-model` — neither as members nor as
-chain steps.
-
-| Member | Upstream | Context (input) | Vision | Role |
-|---|---|---|---|---|
-| `hybrid-small/syn:small:text` | `openai/syn:small:text` | 65536 | **no** | text requests |
-| `hybrid-small/syn:small:vision` | `openai/syn:small:vision` | 65536 | yes | image requests |
-
-(The member limits were lowered to 65536 on 2026-12-06; the twins upstream
-would take more, but the group promises only what its full path — chain hop
-`small-model` included — really serves.)
-
-Flow (user request 2026-12-07): `hybrid-small/syn:small:text` (text) /
-`hybrid-small/syn:small:vision` (image) → **`syn:small:vision`** (retry on the
-vision twin — its own deployment and cooldown, so it is a real second attempt,
-and it serves text as well) → **`small-model`** → free reserves
-(`openrouter/free`, `ollama-cloud`, `groq`, `gemini`, `cloudflare`, one healthy
-concrete id per pool, media-filtered) → **`syn:large:text`** →
-**`syn:large:vision`** (expensive tail, last). On an image request
-`syn:small:text` is dropped by the media filter (it declares
-`supports_vision: false`). `HYBRID_SMALL_CHAIN_TEXT` and
-`HYBRID_SMALL_CHAIN_VISION` are both `(SYN_SMALL_VISION, "small-model")`, the
-tail is `HYBRID_SMALL_TAIL`.
-
-**Why two extra deployments.** litellm 1.111 validates `routing_groups` at
-startup and refuses a `model_name` that appears in two groups (`routing_groups:
-... Each model may belong to at most one group`, measured 2026-12-03: the proxy
-did not start). Group rows are the member deployments *renamed* to the group
-name, so every group owns its deployments. `hybrid-small/syn:small:text|vision`
-point at the **same upstream** as the `synthetic/syn:small:*` twins (same
-`api_base`, key and limits) under a different name, so the small pool has its
-own ids/cooldowns and `hybrid-model-pool` is untouched.
-
-* `config.yaml`: `routing_groups: hybrid-small-model-pool` (2 members,
-  `routing_strategy: least-busy`) and
-  `model_group_alias: hybrid-small-model → hybrid-small-model-pool` (needed for
-  `/model/info`).
-* `small-model` is **not** a member, only a chain hop (`HYBRID_SMALL_CHAIN`,
-  after the `syn:small:vision` retry): keeping it out of the pool means
-  `least-busy` cannot hand a concurrent request to the single-slot local model
-  instead of the primary, and a `small-model` failure is never re-tried as its
-  own fallback.
-  There is **no weighted split** here (`HYBRID_SPLIT_WEIGHTS` is hybrid-model
-  only): strict priority, failover only.
-* Context pinned to **65536** (`PINNED_CONTEXT` / `CONTEXT_BY_PREFIX`, user
-  request 2026-12-06): the smallest link of the group's path is the chain hop
-  `small-model` (65536), so both member limits were lowered to match; the
-  `/v1/models` registration publishes the same input and the honest member
-  output ceiling (65536).
-* `reasoning_effort`: no default is injected; a client/header value is
-  normalized per member — the group mixes vocabularies, so no single value is
-  safe for every member, and `async_pre_call_deployment_hook` translates it on
-  the concrete member of each hop (`xhigh`/`max` → that member's maximum).
-* Compaction chain: `small-model` then `synthetic/syn:small:text`
-  (`COMPACTOR_OVERRIDE`), same as hybrid-model.
-* Cooldowns: inherited from the member entries (`allowed_fails_policy`,
-  45 s), unchanged.
-
-## Hybrid cheap model (`hybrid-cheap-model`)
-
-Public name of the cheap-stack chain (user request 2026-12-07). It is **not** a
-`routing_group`: it is a `model_group_alias` in `config.yaml` pointing at the
-`cheap/auto` deployment (Orange Pi orchestrator), so there is no duplicated
-deployment and no tier. litellm resolves the alias **in the router, after the
-pre-call hook**, so `reasoning_clamp` still sees the name the client sent and
-can give the two names different policies (verified on 1.113: the auth-time
-rewrite covers only key/team `router_settings`, not the global config alias).
-
-Flow: `hybrid-cheap-model` → `cheap/auto` (Orange Pi, 16384) → free reserves
-(`_cheap_reserves`: `openrouter/free`, `ollama-cloud`, `groq`, `gemini`,
-`cloudflare`, one healthy concrete id per pool, filtered by context and
-vision). No local step: if the Pi is down, the PC and `synthetic/*` are not
-"the cheap stack" and would compete with the machine already serving (rule
-2026-11-25). Embedding/media requests are excluded (a chat target would 400).
-
-* `config.yaml`: `model_group_alias: hybrid-cheap-model → cheap/auto` (needed
-  for the `/model/info` row; alias-to-self is rejected by litellm).
-* Context pinned to **16384** (`PINNED_CONTEXT`), the Pi orchestrator's real
-  window: without the pin the alias would fall back to `DEFAULT_CONTEXT`
-  (131072), i.e. 8× the real window, and the clamp would let oversized prompts
-  through. `/model/info` reports the target limits (16384/8192).
-* Entry-point guard: `hybrid-cheap-model` is in `ENTRYPOINT_NAMES`, so a
-  failure is never recorded as quota-out/quarantine on the **public** name
-  (that would hide it from the model listing while the Pi is only busy); the
-  concrete failing member is still tracked separately.
-* A call to `cheap/auto` directly returns `fallbacks: []` — the raw endpoint.
 
 ## `reasoning_effort` handling
 
@@ -707,15 +381,12 @@ it through, Gemini and Groq receive their `high`, `syn:large:text` keeps it.
 
 **Where it happens** — two passes, both needed:
 
-* `async_pre_call_hook` sees the **public** name the client asked for. For a
-  plain model it resolves the provider vocabulary and writes the normalized
-  value back into the body. For a routing group (`hybrid-model`,
-  `hybrid-small-model`) the member is not chosen yet, so the raw request is
-  parked in `metadata.rclamp_effort`.
+* `async_pre_call_hook` sees the **public** name the client asked for and
+  writes the normalized value back into the body for that provider vocabulary.
 * `async_pre_call_deployment_hook` runs **per deployment attempt** — first
   choice, retries and every fallback hop — with `kwargs["model"]` already the
   concrete `litellm_params.model` and `api_base` available. It reads the body
-  value or `metadata.rclamp_effort`, resolves the provider from the deployment
+  value, resolves the provider from the deployment
   (id shape `syn:` / `hf:` / `models/…`, otherwise authoritatively from
   `api_base`: `synthetic.new`, `cloudflare-gw`, `groq-gw`, `gemini-gw`,
   `openrouter-gw`, `ollama.com`) and normalizes against that member's
@@ -735,14 +406,12 @@ published *and* the deployment points at one of them, the parameter is
 | `cloudflare/*` | per model, from the listing `supported_efforts` (cloudflare-gw synthesizes `reasoning_parameters.efforts`) | `xhigh`/`max` → the model's top valid value; **no published list** → parameter removed, Cloudflare default applies |
 | `qwencloud/*` | per model, from the listing `reasoning_parameters.efforts` (qwencloud-gw injects it from the QwenCloud docs) | `xhigh`/`max` → the model's top valid value; model known from the listing **without** a vocabulary → parameter removed; listing not read yet → value passed unchanged |
 | `openrouter/*`, `ollama-cloud/*` | not declared by the endpoint | value passed **unchanged** (OpenRouter documents `max/xhigh/high/medium/low/minimal/none`) |
-| `hybrid-model`, `hybrid-small-model` | resolved per member | the raw value travels in `metadata.rclamp_effort` and `async_pre_call_deployment_hook` normalizes it on the **concrete** `litellm_params.model` of every hop — retries and every fallback hop included |
 | everything else (local models, future prefixes) | not declared | value passed unchanged |
 
 Every decision is logged, except a plain body `keep`/`pass`/`omit`. The
 `pre_call_hook` line names the model the client asked for plus the source
 (`header=` / `body=`); the deployment-hop line names the **concrete** model of
-that attempt and no source (the value comes from the body or from
-`metadata.rclamp_effort`):
+that attempt and no source (the value comes from the body):
 
 ```
 [reasoning_clamp] gemini/models/gemini-3-flash-preview: reasoning_effort header=max -> clamp-max high
@@ -751,12 +420,11 @@ that attempt and no source (the value comes from the body or from
 [reasoning_clamp] groq/openai/gpt-oss-120b: reasoning_effort header=max -> clamp-max high
 [reasoning_clamp] groq/allam-2-7b: reasoning_effort header=high -> drop
 [reasoning_clamp] openrouter/free: reasoning_effort header=xhigh -> pass xhigh
-[reasoning_clamp] hybrid-model: reasoning_effort header=medium -> normalizzato per-deployment
 [reasoning_clamp] openai/syn:small:text: reasoning_effort xhigh -> clamp-max high
 ```
 
-The last line is the deployment hop (here: a group/fallback repairing the value
-on the concrete member). A **header** value always logs, even when it is kept;
+The last line is the deployment hop (a fallback repairing the value on the
+concrete model). A **header** value always logs, even when it is kept;
 a body value logs only when the action is not `keep`/`pass`/`omit`.
 
 Defaults **cannot** live in `litellm_params`: litellm merges those *after*
@@ -785,9 +453,8 @@ Same trap, different switch: this route **does not read `model_info.mode`**
 `{api_base}/responses`, which no upstream here serves: synthetic, the
 OpenAI-compatible `*-gw` gateways and llm-router all answer
 `API route not found: '/openai/v1/responses'`. Every hop of the chain died
-with that 404, so a `hybrid-model` / `hybrid-small-model` request from
-AiderDesk ended on the last free reserve or failed outright — the error
-reported on 2026-12-07.
+with that 404, so a request from AiderDesk ended on the last free reserve or
+failed outright — the error reported on 2026-12-07.
 
 The only switch that route respects is `use_chat_completions_api` (verified:
 same call → 200, served by synthetic). `ReasoningClamp._bridge_responses_to_chat`
@@ -1035,7 +702,7 @@ choice is not controllable.
 | Level | What it does | Lossy? |
 |---|---|---|
 | **B** | Compact the **history** (everything before the last `user` message) with the **request's own model** (2026-10-28), 45 s, no retries, no fallbacks. Legacy wildcard-name requests only: the dynamic pool in cost-tier order, `COMPACTOR_MODELS` first inside a tier. | Faithful summary |
-| **C** | `litellm.compression.compress()` — BM25 scoring, low-relevance messages replaced by stubs, system/last-user/last-assistant protected. **Zero LLM calls**, target = 55 % of the context. **Skipped on agentic requests** (body with `tools`/`functions`, or history with `role: tool`, `tool_calls`, `function_call`, or Responses `function_call_output`): on a tool-calling loop the stub is worse than the 413 because the model believes the output is retrievable. Applied only when it actually **settles** the request (`_settled`, measured with the proxy's own estimator — litellm reports on a different scale: 174 197 claimed vs ~261 k estimated); otherwise it is discarded and the cascade continues on the pristine transcript (2026-11-24: on `hybrid-model` C saved only 16 %, T2 then summarised already-stubbed text and E re-summarised the result — pure churn). | **Yes** — the `litellm_content_retrieve` tool is *not* injected and the originals are *not* kept: nothing in this stack serves that tool, so a stub is gone for good. That is why C comes after B, and why the stub's "Use litellm_content_retrieve" sentence is rewritten into an explicit "removed for good" note (`_honest_stubs`) so no client chases a tool that does not exist. |
+| **C** | `litellm.compression.compress()` — BM25 scoring, low-relevance messages replaced by stubs, system/last-user/last-assistant protected. **Zero LLM calls**, target = 55 % of the context. **Skipped on agentic requests** (body with `tools`/`functions`, or history with `role: tool`, `tool_calls`, `function_call`, or Responses `function_call_output`): on a tool-calling loop the stub is worse than the 413 because the model believes the output is retrievable. Applied only when it actually **settles** the request (`_settled`, measured with the proxy's own estimator — litellm reports on a different scale: 174 197 claimed vs ~261 k estimated); otherwise it is discarded and the cascade continues on the pristine transcript (2026-11-24: on a 12 GB local model C saved only 16 %, T2 then summarised already-stubbed text and E re-summarised the result — pure churn). | **Yes** — the `litellm_content_retrieve` tool is *not* injected and the originals are *not* kept: nothing in this stack serves that tool, so a stub is gone for good. That is why C comes after B, and why the stub's "Use litellm_content_retrieve" sentence is rewritten into an explicit "removed for good" note (`_honest_stubs`) so no client chases a tool that does not exist. |
 | **T** | **Split + compress the oversized last `user` message** — the mass often sits in the agent's compiled prompt, which B/C/E keep verbatim. Anchors are preserved verbatim (head 3000 chars / tail 6000 chars, the client's current request lives at the tail) and the middle is chunked (max 8; 90k tokens for cloud workers, up to `COMPACTOR_INPUT_TOKENS` — **163 840** for `local-model`, **49 152** for `small-model`, measured in *estimated tokens* not chars) and summarised by the **request's own model**. A structured note marks the compression. | Yes (middle only) |
 | **T2** | **Compress the messages after the last `user` message in place** (tool results, assistant turns) — B/C/E keep the whole tail verbatim and T only touches the last `user` message, so when the mass sits in oversized tool results none of them can help (incident 2026-10-06: 126 640-token tail of which only 842 tokens in the last `user` message). Biggest message first, one at a time, re-estimating after each until the estimate is ≤ **95 % of the context**; only the text `content` is replaced with a summary note — roles, `tool_call_id` and `tool_calls` stay intact so no orphaned tool result 400s. | Yes |
 | **E** | Map/reduce over the whole history: ≤ 90k-token chunks (max 8, same local cap as T), each summarised by the **request's own model** (`MAP_TIMEOUT_S = 420 s` each — a 163k-token chunk on the 3060 is ~230 s of prefill + synthesis, measured), partials re-placed before the current request. | Yes |
@@ -1048,11 +715,10 @@ verbatim, so if the tail saturates the context *by itself* those levels cannot
 help — the cascade tries only T, T2 and T3, then goes straight to F, avoiding
 guaranteed useless cloud calls.
 
-**Agentic branch — `D → T3 → 413` only** (incident 2026-11-24, AiderDesk on
-`hybrid-model`). On a tool-calling loop the tool results *are* the worker's
+**Agentic branch — `D → T3 → 413` only** (incident 2026-11-24, AiderDesk). On a tool-calling loop the tool results *are* the worker's
 verification channel, and B/C/T/T2/E **rewrite** content: T2 replaces the current
 turn's tool results with a summary, E summarises the whole history, and the
-summariser is the request's own model — on `hybrid` a 12 GB local card. Measured
+summariser is the request's own model — on a 12 GB local card. Measured
 over 9 identical cascades: history **669 939 chars → a 3 405-char brief**
 (0.5 % kept), the same number 8 times out of 9 because the per-chunk cap decides
 it. The agent then reports *"I applied the fix but could not verify it — my
@@ -1200,8 +866,7 @@ prompts can match by vector inside the same bucket. Two consequences:
 * `reasoning_effort` is the **normalized** value (see the section above), so
   `xhigh` and `max` share a bucket when both collapse to the same provider
   value, and an answer produced at one effort is **never** served for another
-  effort. `metadata.rclamp_effort` is not keyed, which is harmless: the
-  deployment hook has already written the concrete value back into
+  effort. The deployment hook has already written the concrete value back into
   `reasoning_effort` before the key is computed (`wrapper_async` runs
   `async_pre_call_deployment_hook` and only then `async_get_cache`).
 
