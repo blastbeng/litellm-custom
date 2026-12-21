@@ -51,7 +51,7 @@ del contesto ora la fa **headroom** dentro litellm (vedi sotto).
 | `groq-gw`, `gemini-gw` | `provider-gw/gw.py` (generic) | listing with `ID_PREFIX`, `PATH_PRE`, last-good cache |
 | `cloudflare-gw` | `cloudflare-gw/gw.py` (dedicated) | Workers AI listing from the REST search endpoint, rewritten as OpenAI `/v1/models`: id prefix `cloudflare/`, property mapping (`context_length`, `pricing`, `reasoning_parameters`), free-plan / deprecated / `-lora` filters, last-good cache |
 | `qwencloud-gw` | `qwencloud-gw/gw.py` (dedicated) | QwenCloud Token Plan listing: `*/models`→`/compatible-mode/v1/models`, id prefix `qwencloud/`, static per-model metadata from QwenCloud docs (`context_length`, `max_output_tokens`, `supports_vision`/`supports_video_input`, `reasoning_parameters.efforts`), non-chat filter (image/video/audio/tts/asr/realtime/wan/happywan/decision-model), last-good cache; Authorization forwarded (listing requires the key). Chat/SSE pass through untouched (api_base is already the native path) |
-| `reasoning_clamp.py` | litellm callback | `reasoning_effort` policy (no injected default, `x-litellm-reasoning-effort`/`x-reasoning-effort` header wins over the body, per-provider normalization) + fallback policy + semantic-cache opt-in (`Cache-Control`) |
+| `reasoning_clamp.py` | litellm callback | `reasoning_effort` policy (no injected default except `moe-model` → `xhigh`, `x-litellm-reasoning-effort`/`x-reasoning-effort` header wins over the body, per-provider normalization) + fallback policy + semantic-cache opt-in (`Cache-Control`) |
 | `headroom_callback.py` | litellm callback | `HeadroomUserClamp` (headroom-ai): comprime **in-process** tool output e messaggi utente strutturati (JSON/CSV) con `compress_user_messages=True`, fail-open (un errore logga un warning e la richiesta prosegue invariata). Tre strati limitano la perdita dei tool output (2026-11-19): (1) gli ultimi `HR_PROTECT_LAST` messaggi (default 6) restano verbatim — il tool output che l'agente sta leggendo e' sempre integro; (2) i tool di lettura (`*file_read*`, `*grep*`, `*glob*`, …) sono esclusi dal path lossy perché AiderDesk manda nomi qualificati (`power---file_read`) che i default upstream non matchano; (3) i messaggi `user` che sembrano dump di log restano protetti (`ProtectRecentAndLogs`). **Quarto strato (2026-11-24): regime scelto per richiesta.** Riprodotto in container su un trascritto agentico di 12 turni (34 993 token di log nei tool output): il regime upstream lo riduceva a 3 742 token (-89 %) sostituendo 11 tool output su 12 con `[N lines omitted … hash=…]`, e i tre strati coprivano solo ~1,5 turni. Ora le richieste **agentiche** (`tools`/`functions` nel body, oppure storia con `role: tool`, `tool_calls`, `function_call`, o Responses `function_call_output`) usano `mode="agent"` di headroom (lossless con `verify_lossless`: nessun marcatore, nessuna rimozione — misurato: stesso trascritto 34 993 → 34 993, e in questo stack headroom comprimeva *solo* dump di log e array JSON, quindi il regime lossless costa ~0); le altre (chat, log analysis, RAG) tengono il regime lossy di prima con `compress_user_messages=True`. Override: header `x-headroom-mode: off / lossless / lossy`, poi `HR_MODE` (globale), poi `HR_AGENT_MODE` (default `lossless`). Ogni richiesta lascia una riga `[headroom] <mode> <model>: N -> M tok` (prima non c'era **nessuna** riga headroom, quindi non si distingueva "non comprime" da "fallisce in silenzio"). Prosa e codice restano intatti e **Kompress/ML non e' installato** (nessuna AI locale). litellm 1.109 rifiuta il path alla classe (serve un'istanza, come `rclamp`) e invoca l'hook solo se `async_pre_call_hook` e' definito nella classe concreta: per questo la sottoclasse lo ri-dichiara. Senza `transformers` il callback registra la **stima** come backend tokenizer HuggingFace (`_force_estimation_without_transformers`): headroom 0.41.0 importa `transformers` fuori dal `try` e per i modelli qwen/deepseek/llama l'eccezione annullava l'intera compressione ("Compression failed … No module named 'transformers'") |
 | `Dockerfile.litellm` | build di `litellm-headroom:local` | litellm upstream **+ headroom-ai** nel venv `/app/.venv`. litellm resta pinnato alla versione del base image (headroom-ai lo aggiornerebbe: senza constraint pip passa 1.109.0 → 1.109.1). Buildata da `manage-docker` (e a mano con `docker compose build litellm`) |
 | `llmtrim` (external) | `/opt/docker/compose/llmtrim` | **disattivato il 2026-11-14** — nessun hop proxy tra litellm e i provider |
@@ -342,11 +342,19 @@ callback sets an explicit `fallbacks` list (often empty) on every request.
 
 ## `reasoning_effort` handling
 
-Rule (2026-12-06, supersedes 2026-12-04 / 2026-11-14): **nothing is injected
-by default**. If the client sends no `reasoning_effort` and no header asks for
-one, the parameter is **not sent** and the model's **own** default applies —
-whatever the provider picked (`medium`, `high`, or nothing at all). No default
-lives in `config.yaml`.
+Rule (2026-12-06, supersedes 2026-12-04 / 2026-11-14; `moe-model` exception
+added 2026-12-21): **nothing is injected by default**. If the client sends no
+`reasoning_effort` and no header asks for one, the parameter is **not sent**
+and the model's **own** default applies — whatever the provider picked
+(`medium`, `high`, or nothing at all). No default lives in `config.yaml`.
+
+**Exception — `moe-model`**: it defaults to **`xhigh`**. For a direct request
+to `moe-model` with no usable effort in the header or body — including an
+empty value and the omit keywords below — `reasoning_clamp` injects
+`reasoning_effort: "xhigh"`. An explicit real value (`low`, `high`, …) is
+still honoured and normalized; `medium` clamps down to `low` on its
+`low/high/xhigh` vocabulary. This exception lives in `reasoning_clamp.py`
+(`DEFAULT_EFFORT_BY_MODEL`), not in `config.yaml`.
 
 Per-request override — the **header wins over the body**:
 
@@ -372,6 +380,9 @@ The special values `default|auto|model|omit|unset|provider-default` force
 cancel a `medium` sent by the client). `default` is a keyword here, not a
 provider value — even a provider that lists `default` (Groq `qwen/*`) never
 receives it; `none` is a real value and *is* sent when the model supports it.
+**`moe-model` exception:** these omit keywords are forced to `xhigh` as well,
+so they cannot opt out of `xhigh`; send an explicit supported value such as
+`low` instead.
 
 Normalization is automatic and **idempotent** (`_normalize_effort`): a value
 already in the model vocabulary is kept; `xhigh`/`max` become that model's
@@ -408,7 +419,8 @@ published *and* the deployment points at one of them, the parameter is
 | `cloudflare/*` | per model, from the listing `supported_efforts` (cloudflare-gw synthesizes `reasoning_parameters.efforts`) | `xhigh`/`max` → the model's top valid value; **no published list** → parameter removed, Cloudflare default applies |
 | `qwencloud/*` | per model, from the listing `reasoning_parameters.efforts` (qwencloud-gw injects it from the QwenCloud docs) | `xhigh`/`max` → the model's top valid value; model known from the listing **without** a vocabulary → parameter removed; listing not read yet → value passed unchanged |
 | `openrouter/*`, `ollama-cloud/*` | not declared by the endpoint | value passed **unchanged** (OpenRouter documents `max/xhigh/high/medium/low/minimal/none`) |
-| everything else (local models, future prefixes) | not declared | value passed unchanged |
+| `moe-model` (local) | `low/high/xhigh` (`EFFORTS_BY_MODEL` + dynamic llama-swap listing) | absent/empty/omit keyword → **`xhigh`**; explicit value normalized |
+| everything else (other local models, future prefixes) | not declared | value passed unchanged |
 
 Every decision is logged, except a plain body `keep`/`pass`/`omit`. The
 `pre_call_hook` line names the model the client asked for plus the source
@@ -422,18 +434,21 @@ that attempt and no source (the value comes from the body):
 [reasoning_clamp] groq/openai/gpt-oss-120b: reasoning_effort header=max -> clamp-max high
 [reasoning_clamp] groq/allam-2-7b: reasoning_effort header=high -> drop
 [reasoning_clamp] openrouter/free: reasoning_effort header=xhigh -> pass xhigh
+[reasoning_clamp] moe-model: reasoning_effort default=xhigh -> pass xhigh
 [reasoning_clamp] openai/syn:small:text: reasoning_effort xhigh -> clamp-max high
 ```
 
 The last line is the deployment hop (a fallback repairing the value on the
 concrete model). A **header** value always logs, even when it is kept;
-a body value logs only when the action is not `keep`/`pass`/`omit`.
+a body value logs only when the action is not `keep`/`pass`/`omit`; the
+`moe-model` default always logs, including when it overrides an omit keyword.
 
 Defaults **cannot** live in `litellm_params`: litellm merges those *after*
 `async_pre_call_hook`, so a static value would override the normalization (and
 the old static `medium` on `openrouter/*` / `ollama-cloud/*` made
 `/v1/messages` fail); they were removed from `config.yaml` and
-`config.example.yaml`.
+`config.example.yaml`. The only injected default (`moe-model` → `xhigh`) lives
+in `reasoning_clamp.py` (`DEFAULT_EFFORT_BY_MODEL`).
 
 ### `/v1/messages` (Anthropic route)
 
@@ -1038,7 +1053,8 @@ mmproj-f16, DFlash draft, q8_0 KV; 81920/98304 earlier the same day, 196608 from
 the load-time warm-up — and every compaction call failed, which is what
 turned a big prompt into a 413). `local-model` is Strata, `--context 196608` since 2026-11-23 (was
 229376, and 262144 before that). `moe-model` (Qwen4-35B-A3B MoE, llama-server)
-exposes **262144** and supports `reasoning_effort` `low`/`high`/`xhigh`. The upstream rejects oversized requests with its
+exposes **262144**, supports `reasoning_effort` `low`/`high`/`xhigh` and
+defaults to `xhigh` in `reasoning_clamp.py`. The upstream rejects oversized requests with its
 own 400 (see **Context clamp** above), consistent with `model_info` in config.
 A context flip must be kept in sync in **four** places: llama-swap's `cmd`
 (`--ctx-size`) and its `capabilities.context`, `config.yaml` (`model_info`),

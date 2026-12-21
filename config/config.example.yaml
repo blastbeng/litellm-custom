@@ -97,6 +97,8 @@ model_list:
   # --- Terzo modello locale (PC 192.168.1.29, llama-swap): modello autonomo ---
   # Qwen4-35B-A3B MoE (abliterated) esposto da llama-swap come "moe-model":
   # 262144 di contesto, vision (text+image->text), reasoning low/high/xhigh.
+  # Default reasoning_effort = xhigh in reasoning_clamp.py (anche se header/
+  # body mandano default/omit o non mandano nulla).
   # Stessa gate di local-model; nessun fallback (modello autonomo).
   - model_name: moe-model
     litellm_params:
@@ -735,12 +737,14 @@ litellm_settings:
   # modelli REALE dell'endpoint invece di quella statica
   check_provider_endpoint: true
   # Callback reasoning_clamp: NESSUN reasoning_effort di default (vale quello
-  # del modello), override per-richiesta con l'header
-  # x-litellm-reasoning-effort / x-reasoning-effort (l'header VINCE sul
-  # body; default|auto|model|omit|unset = torna al default del modello) e
-  # normalizzazione automatica/idempotente sul vocabolario del provider
-  # (xhigh/max -> massimo valido). Include la policy fallback per-modello via
-  # litellm_params.fallbacks per-request (vedi reasoning_clamp.py)
+  # del modello), con l'UNICA eccezione moe-model -> xhigh (anche per valori
+  # speciali default|auto|model|omit|unset|provider-default), override
+  # per-richiesta con l'header x-litellm-reasoning-effort / x-reasoning-effort
+  # (l'header VINCE sul body; per gli altri modelli default|auto|model|omit|
+  # unset tornano al default del modello) e normalizzazione automatica/
+  # idempotente sul vocabolario del provider (xhigh/max -> massimo valido).
+  # Include la policy fallback per-modello via litellm_params.fallbacks
+  # per-request (vedi reasoning_clamp.py)
   # ORDINE: rclamp PRIMA (calcola clamp/saturazione sul body originale),
   # Headroom DOPO (comprime tool output JSON/CSV e log in-process, fail-open:
   # un errore logga un warning e la richiesta prosegue invariata).

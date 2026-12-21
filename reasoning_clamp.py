@@ -3,14 +3,17 @@
 Direttiva utente 2026-12-06 (sostituisce quelle del 2026-12-04 e del
 2026-11-14): il reasoning_effort NON viene piu' iniettato di default. Se il
 client non manda nulla e nessun header lo chiede, il parametro non parte e
-vale il default del MODELLO (qualunque esso sia). Il valore si puo' imporre
-per-richiesta con l'header (l'header VINCE sul body):
+vale il default del MODELLO (qualunque esso sia). ECCEZIONE (2026-12-21):
+moe-model ha default xhigh; per lui assenza/vuoto e keyword di omissione
+(default|auto|model|omit|unset|provider-default) producono SEMPRE xhigh.
+Il valore si puo' imporre per-richiesta con l'header (l'header VINCE sul body):
 
     x-litellm-reasoning-effort: <low|medium|high|xhigh|max|minimal|none>
     x-reasoning-effort:         <idem>            (alias)
 
 I valori speciali default|auto|model|omit|unset forzano l'OMISSIONE (torna
-al default del modello). La normalizzazione e' automatica e IDEMPOTENTE
+al default del modello), tranne che per moe-model dove valgono xhigh.
+La normalizzazione e' automatica e IDEMPOTENTE
 (_normalize_effort): se il valore e' nel vocabolario del modello resta, se e'
 xhigh/max scende al MASSIMO valido del modello, altrimenti al valore
 supportato piu' alto che non supera la richiesta. Il vocabolario viene dal
@@ -1257,6 +1260,14 @@ EFFORT_LEVELS = {
 EFFORT_OMIT = frozenset(("default", "auto", "omit", "unset", "model",
                          "provider-default"))
 
+# Default per-modello (unica eccezione alla regola "nessun default"):
+# moe-model deve SEMPRE partire con xhigh quando non arriva un effort
+# utilizzabile, comprese le keyword di omissione EFFORT_OMIT (richiesta
+# utente 2026-12-21). Un valore esplicito diverso (low/high/...) resta suo.
+DEFAULT_EFFORT_BY_MODEL = {
+    "moe-model": "xhigh",
+}
+
 
 def _request_headers(data):
     """Header del client, gia' "logging safe", da qualunque punto in cui
@@ -1321,8 +1332,10 @@ def _normalize_effort(requested, supported):
     Ritorna (valore|None, azione) con azione in
     keep / clamp / clamp-max / clamp-min / drop / omit / pass.
 
-    Direttiva utente 2026-12-06: nessun default nostro (client silenzioso ->
-    OMIT, vale il default del modello) e traduzione AUTOMATICA e IDEMPOTENTE:
+    Direttiva utente 2026-12-06 (eccezione moe-model in _apply, dove il
+    default xhigh viene scelto prima di chiamare questa funzione): nessun
+    default qui (client silenzioso -> OMIT, vale il default del modello) e
+    traduzione AUTOMATICA e IDEMPOTENTE:
     - ``supported is None`` -> provider senza lista: il valore passa
       INALTERATO (openrouter/*, ollama-cloud/*, synthetic sconosciuto...);
     - lista VUOTA -> modello senza reasoning (embedding): DROP;
@@ -4908,6 +4921,10 @@ class ReasoningClamp(CustomLogger):
         # default|auto|model|omit|unset|provider-default forzano l'OMISSIONE
         # (annullano anche un "medium" mandato dal client; "default" e' una
         # keyword, non un valore: non parte nemmeno verso chi lo elenca).
+        # ECCEZIONE 2026-12-21: DEFAULT_EFFORT_BY_MODEL (moe-model -> xhigh).
+        # Per moe-model assenza, valore vuoto e keyword di omissione vengono
+        # forzati a xhigh: "default"/"omit" NON tornano al default del modello
+        # ma a xhigh. Un effort esplicito diverso resta quello richiesto.
         # _normalize_effort traduce
         # xhigh/max nel MASSIMO valido del modello, in modo idempotente.
         # Il default di un eventuale litellm_params si fonderebbe DOPO questo
@@ -4916,6 +4933,14 @@ class ReasoningClamp(CustomLogger):
         body_eff = data.get("reasoning_effort")
         hdr_eff = _header_effort(data)          # header VINCE sul body
         eff = hdr_eff if hdr_eff is not None else body_eff
+        raw_eff = eff
+        forced_default = False
+        default_eff = DEFAULT_EFFORT_BY_MODEL.get(model)
+        if default_eff is not None:
+            eff_txt = "" if eff is None else str(eff).strip().lower()
+            if not eff_txt or eff_txt in EFFORT_OMIT:
+                eff = default_eff
+                forced_default = True
         data.pop("reasoning_effort", None)
         if model.startswith("groq/"):
             native = model[len("groq/"):]
@@ -4964,11 +4989,18 @@ class ReasoningClamp(CustomLogger):
         val, action = _normalize_effort(eff, supported)
         if val:
             data["reasoning_effort"] = val
-        if hdr_eff is not None or action not in ("keep", "omit", "pass"):
-            src = "header" if hdr_eff is not None else "body"
-            shown = "-" if eff is None else str(eff).strip()
+        if (forced_default or hdr_eff is not None
+                or action not in ("keep", "omit", "pass")):
+            raw_txt = "" if raw_eff is None else str(raw_eff).strip()
+            if forced_default and not raw_txt:
+                src = "default"
+                shown = eff
+            else:
+                src = "header" if hdr_eff is not None else "body"
+                shown = "-" if raw_eff is None else raw_txt
+            suffix = " (forced default)" if forced_default and raw_txt else ""
             print(f"[reasoning_clamp] {model}: reasoning_effort {src}="
-                  f"{shown} -> {action}{' ' + val if val else ''}",
+                  f"{shown} -> {action}{' ' + val if val else ''}{suffix}",
                   flush=True)
         # --- clamp max_tokens sul contesto del modello di QUESTO tentativo ---
         self._clamp_output(data, model)
