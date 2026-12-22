@@ -20,7 +20,7 @@ wildcard model listing, fallback policy and `reasoning_effort` handling.
                      │      │   │   │                                   token-plan…,     │
                      │      │   │   ├────────────► llama-gate ──► blastpc:11435          │
                      │      │   │   │      (TCP gate, http|https auto, PC off → 503)      │
-                     │      │   │   └────────────► llama-gate-cheap ──► 192.168.1.142    │
+                     │      │   │   └────────────► llama-gate-cheap ──► 127.0.0.1       │
                      │      │   │        (TCP gate, plain HTTP, :10001 llama-swap →      │
                      │      │   │         host down → 503)                              │
                      │      │   │                                                      │
@@ -46,7 +46,7 @@ del contesto ora la fa **headroom** dentro litellm (vedi sotto).
 |---|---|---|
 | `litellm` | `config/config.yaml` | LiteLLM proxy/router (port 4000) |
 | `llama-gate` | `llama-gate/gate.py` | TCP gate to llama-swap — `GATE_TLS=auto`: tries TLS, falls back to plain HTTP on `WRONG_VERSION_NUMBER` (llama-swap runs **plain HTTP** since 2026-10-02, previously `https` self-signed with gate-side TLS termination; litellm always stays plain HTTP; PC off → 503 in ~2s) |
-| `llama-gate-cheap` | `llama-gate/gate.py` (same, env-driven) | TCP gate to the **cheap stack** on the Orange Pi Zero 3W (`192.168.1.142:10001`, llama-swap since 2026-12-18 — the old `llm-router` on :10000 is gone) — `GATE_TLS=0` (stdlib `http.server`, plain HTTP, the TLS probe is skipped), `GATE_LABEL` so the 503 names the right host; host down → 503 in ~2s. llama-swap exposes two ids, `auto` and `embedding-model`: litellm exposes `cheap/auto` (explicit `model_name`, one hop to `auto`; the old `cheap/*` wildcard is gone) and `embedding-model-cheap` (explicit entry, one hop to `embedding-model`), while the same listing feeds the per-model real context (`_DYN_CTX`) |
+| `llama-gate-cheap` | `llama-gate/gate.py` (same, env-driven) | TCP gate to the **cheap stack** on the Orange Pi Zero 3W (`127.0.0.1:10001`, llama-swap since 2026-12-18 — the old `llm-router` on :10000 is gone) — `GATE_TLS=0` (stdlib `http.server`, plain HTTP, the TLS probe is skipped), `GATE_LABEL` so the 503 names the right host; host down → 503 in ~2s. llama-swap exposes two ids, `auto` and `embedding-model`: litellm exposes `cheap/auto` (explicit `model_name`, one hop to `auto`; the old `cheap/*` wildcard is gone) and `embedding-model-cheap` (explicit entry, one hop to `embedding-model`), while the same listing feeds the per-model real context (`_DYN_CTX`) |
 | `openrouter-gw` | `openrouter-gw/gw.py` | OpenRouter listing: path `/v1/*`→`/api/v1/*` + id prefix `openrouter/` |
 | `groq-gw`, `gemini-gw` | `provider-gw/gw.py` (generic) | listing with `ID_PREFIX`, `PATH_PRE`, last-good cache |
 | `cloudflare-gw` | `cloudflare-gw/gw.py` (dedicated) | Workers AI listing from the REST search endpoint, rewritten as OpenAI `/v1/models`: id prefix `cloudflare/`, property mapping (`context_length`, `pricing`, `reasoning_parameters`), free-plan / deprecated / `-lora` filters, last-good cache |
@@ -915,7 +915,7 @@ Details / constraints:
   deployment carries **`num_retries: 0`**. Without it the router retried the
   dead primary 3× with backoff/cooldown even though `llama-gate` answers 503 in
   ~0.4 s, and the fallback landed at **~17 s** (measured: one request made 13
-  TCP connects to the black-holed `192.168.1.29:11435`), i.e. outside the
+  TCP connects to the black-holed `127.0.0.1:11435`), i.e. outside the
   budget = silent cache miss. With 0 retries the chain is **~1.3 s** and the
   semantic path works end-to-end with the PC off (measured: `HTTP 200` with
   1024-dim vectors, and a second identical `Cache-Control: cache` call hitting
@@ -966,7 +966,7 @@ sudo systemctl restart docker-compose@litellm
 - **llmtrim non e' piu' richiesto** (disattivato il 2026-11-14): il suo CA
   bundle resta montato SOLO nei gateway (`GW_CA`, che `gw.py` richiede
   all'avvio) e non e' piu' usato da litellm;
-- llama-swap on `blastpc` (192.168.1.29, port 11435, **plain HTTP** since
+- llama-swap on `blastpc` (127.0.0.1, port 11435, **plain HTTP** since
   2026-10-02 — `llama-gate` runs with `GATE_TLS=auto`, so it also works if
   llama-swap goes back to `https` self-signed: it terminates the TLS itself;
   litellm always talks plain HTTP to the gate);
