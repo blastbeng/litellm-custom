@@ -4,15 +4,15 @@ Direttiva utente 2026-12-06 (sostituisce quelle del 2026-12-04 e del
 2026-11-14): il reasoning_effort NON viene piu' iniettato di default. Se il
 client non manda nulla e nessun header lo chiede, il parametro non parte e
 vale il default del MODELLO (qualunque esso sia). ECCEZIONE (2026-12-21):
-moe-model ha default xhigh; per lui assenza/vuoto e keyword di omissione
-(default|auto|model|omit|unset|provider-default) producono SEMPRE xhigh.
+moe-model e moe-amd-model hanno default xhigh; per loro assenza/vuoto e keyword
+di omissione (default|auto|model|omit|unset|provider-default) producono SEMPRE xhigh.
 Il valore si puo' imporre per-richiesta con l'header (l'header VINCE sul body):
 
     x-litellm-reasoning-effort: <low|medium|high|xhigh|max|minimal|none>
     x-reasoning-effort:         <idem>            (alias)
 
 I valori speciali default|auto|model|omit|unset forzano l'OMISSIONE (torna
-al default del modello), tranne che per moe-model dove valgono xhigh.
+al default del modello), tranne che per moe-model/moe-amd-model dove valgono xhigh.
 La normalizzazione e' automatica e IDEMPOTENTE
 (_normalize_effort): se il valore e' nel vocabolario del modello resta, se e'
 xhigh/max scende al MASSIMO valido del modello, altrimenti al valore
@@ -89,6 +89,7 @@ self.fallbacks)):
 - local-model       -> [] (nessun fallback: small-model non e' piu' un
   gradino della catena - richiesta utente 2026-10-25)
 - moe-model         -> [] (modello locale autonomo, nessun fallback)
+- moe-amd-model     -> [] (modello locale autonomo su GPU AMD, nessun fallback)
 - small-model       -> [] (modello autonomo, mai fallback - richiesta
   utente 2026-10-25)
 - embedding-model   -> ["embedding-model-cheap"] (richiesta utente 2026-11-25:
@@ -431,7 +432,7 @@ SYN_EMBED_FALLBACKS = ["embedding-model"]
 # spesso: le wildcard lo seguono DAL VIVO via check_provider_endpoint, quindi
 # un prefisso basta a coprire anche i modelli che verranno).
 # I modelli CHAT di llama-swap NON stanno sotto questo prefisso: restano
-# local-model / moe-model / small-model / embedding-model, con le loro entry esplicite e
+# local-model / moe-model / moe-amd-model / small-model / embedding-model, con le loro entry esplicite e
 # i loro contesti. Quindi "llama-swap/" identifica UNIVOCAMENTE un media.
 # NESSUN FALLBACK (richiesta utente 2026-10-16): un target CHAT
 # su una richiesta immagine/audio risponderebbe 400 - hop inutile, e non
@@ -448,9 +449,10 @@ CONTEXT_BY_PREFIX = (
     # locali, ALLINEATI a /home/blast/.config/llama-swap/config.yaml su
     # 192.168.1.29. local-model: 196608 dal 2026-11-23 (Strata, RX 7800 XT:
     # --context 196608 --kv k8v4 --vram-reserve-mib 2048; 262144 fino al
-    # 2026-11-22, 229376 fino al 2026-11-23). moe-model (llama-server,
-    # Qwen4-35B-A3B MoE): 262144 dal listing llama-swap (context_length /
-    # context_window 262144, n_ctx 262144). small-model (llama-server,
+    # 2026-11-22, 229376 fino al 2026-11-23). moe-model e moe-amd-model
+    # (llama-server, Qwen4-35B-A3B MoE, il secondo solo RX 7800 XT):
+    # 262144 dal listing llama-swap (context_length / context_window 262144,
+    # n_ctx 262144). small-model (llama-server,
     # RTX 3060 12GB): 65536 dal 2026-12-06 (prima 81920 e 98304 nello stesso
     # giorno; Q5_K_M + mmproj-f16 + draft DFlash, --cache-type-k/v q8_0, -ngl all,
     # --fit off; era 196608 con q4_0 dal 2026-11-23 al 2026-12-05). MISURATO 2026-11-20: 262144 NON
@@ -465,6 +467,7 @@ CONTEXT_BY_PREFIX = (
     # tabella statica ora e' vera per-modello e non dipende dal daemon.
     ("local-model", 196608),
     ("moe-model", 262144),
+    ("moe-amd-model", 262144),
     ("small-model", 65536),
     # 142 (cheap stack): STESSO modello sul 142, ma llama-server gira con
     # "--ctx-size 4096 --parallel 1" -> 4096 token reali per richiesta.
@@ -558,9 +561,11 @@ EFFORTS_BY_MODEL = (
     # embedding: nessun reasoning_effort (lista VUOTA = parametro sempre
     # rimosso). Prima aveva un xhigh copiato per inerzia dagli entry chat.
     ("synthetic/hf:nomic-ai/nomic-embed-text-v1.5", ()),
-    # moe-model (llama-swap locale, Qwen4-35B-A3B MoE): il listing espone
-    # reasoning.supported_efforts = low/high/xhigh (medium/max non supportati).
+    # moe-model/moe-amd-model (llama-swap locale, Qwen4-35B-A3B MoE): il
+    # listing espone reasoning.supported_efforts = low/high/xhigh
+    # (medium/max non supportati).
     ("moe-model", ("low", "high", "xhigh")),
+    ("moe-amd-model", ("low", "high", "xhigh")),
     # NVIDIA Nemotron: non compare nel listing chat -> SCONOSCIUTO; il ramo
     # synthetic/ non inietta allora nulla (vale il default del modello).
     # Gemini (OpenAI-compat): verificato 2026-12-06 su gemini-2.5-flash,
@@ -690,19 +695,21 @@ COMPACTOR_MODELS = (
     # resta nel pool via listing.
 )
 # Modelli che NON compattano con se stessi (richiesta utente 2026-11-02):
-# local-model/moe-model girano su llama-swap con UN SOLO slot di concorrenza (la seconda
-# richiesta prende subito 429 "concurrency_limit"), quindi chiedergli di
-# riassumere la propria storia mentre la richiesta vera attende il turno
-# significa mettersi in coda dietro se stessi -> TimeoutError, 3 falli/10m,
-# quarantena 15m e modello nascosto dalle UI (OpenWebUI/AiderDesk "model not
-# found"). La compattazione passa quindi a small-model: stesso llama-swap ma
-# processo/slot SEPARATO, quindi non aspetta lo slot di local-model.
-# Chiave = modello della richiesta, valore = compattatore che esegue B/T/T2/E.
-# moe-model e' un modello llama-swap locale come local-model: anche lui delega
-# a small-model (slot separato) per non mettersi in coda dietro se stesso.
+# local-model/moe-model/moe-amd-model girano su llama-swap con UN SOLO slot di
+# concorrenza (la seconda richiesta prende subito 429 "concurrency_limit"),
+# quindi chiedergli di riassumere la propria storia mentre la richiesta vera
+# attende il turno significa mettersi in coda dietro se stessi -> TimeoutError,
+# 3 falli/10m, quarantena 15m e modello nascosto dalle UI (OpenWebUI/AiderDesk
+# "model not found"). La compattazione passa quindi a small-model: stesso
+# llama-swap ma processo/slot SEPARATO, quindi non aspetta lo slot di
+# local-model. Chiave = modello della richiesta, valore = compattatore che
+# esegue B/T/T2/E. moe-model e moe-amd-model sono modelli llama-swap locali
+# come local-model: anche loro delegano a small-model (slot separato) per non
+# mettersi in coda dietro se stessi.
 COMPACTOR_OVERRIDE = {
     "local-model": "small-model",
     "moe-model": "small-model",
+    "moe-amd-model": "small-model",
 }
 COMPACTOR_TIMEOUT_S = 45
 # Timeout per un compattatore DELEGATO (COMPACTOR_OVERRIDE): il locale che
@@ -800,7 +807,7 @@ def _model_tier(n):
     if ("free" in brand or brand == "ollama-cloud"
             or s == "openrouter/free"):
         return TIER_FREE
-    if s in ("small-model", "local-model", "moe-model", "embedding-model"):
+    if s in ("small-model", "local-model", "moe-model", "moe-amd-model", "embedding-model"):
         return TIER_FREE
     low = s.lower()
     if any(p in low for p in CHEAP_PATTERNS):
@@ -972,7 +979,7 @@ def _worker_too_expensive(model):
     k3, ecc.'). Prezzo noto VINCE sul nome: un 'pro' gratis resta ammesso, un
     'flash' a $3/M e' escluso; nessun segnale di costo -> escluso."""
     s = str(model)
-    if s in ("small-model", "local-model", "moe-model", "embedding-model"):
+    if s in ("small-model", "local-model", "moe-model", "moe-amd-model", "embedding-model"):
         return False                      # hardware locale: costo zero
     hint = _TIER_HINTS.get(s)
     if hint is not None and hint >= 0:    # prezzo del NOSTRO canale: autorevole
@@ -1261,11 +1268,13 @@ EFFORT_OMIT = frozenset(("default", "auto", "omit", "unset", "model",
                          "provider-default"))
 
 # Default per-modello (unica eccezione alla regola "nessun default"):
-# moe-model deve SEMPRE partire con xhigh quando non arriva un effort
-# utilizzabile, comprese le keyword di omissione EFFORT_OMIT (richiesta
-# utente 2026-12-21). Un valore esplicito diverso (low/high/...) resta suo.
+# moe-model e moe-amd-model devono SEMPRE partire con xhigh quando non arriva
+# un effort utilizzabile, comprese le keyword di omissione EFFORT_OMIT
+# (richiesta utente 2026-12-21). Un valore esplicito diverso (low/high/...)
+# resta suo.
 DEFAULT_EFFORT_BY_MODEL = {
     "moe-model": "xhigh",
+    "moe-amd-model": "xhigh",
 }
 
 
@@ -1332,10 +1341,10 @@ def _normalize_effort(requested, supported):
     Ritorna (valore|None, azione) con azione in
     keep / clamp / clamp-max / clamp-min / drop / omit / pass.
 
-    Direttiva utente 2026-12-06 (eccezione moe-model in _apply, dove il
-    default xhigh viene scelto prima di chiamare questa funzione): nessun
-    default qui (client silenzioso -> OMIT, vale il default del modello) e
-    traduzione AUTOMATICA e IDEMPOTENTE:
+    Direttiva utente 2026-12-06 (eccezione moe-model/moe-amd-model in _apply,
+    dove il default xhigh viene scelto prima di chiamare questa funzione):
+    nessun default qui (client silenzioso -> OMIT, vale il default del
+    modello) e traduzione AUTOMATICA e IDEMPOTENTE:
     - ``supported is None`` -> provider senza lista: il valore passa
       INALTERATO (openrouter/*, ollama-cloud/*, synthetic sconosciuto...);
     - lista VUOTA -> modello senza reasoning (embedding): DROP;
@@ -1991,9 +2000,11 @@ COMPACTOR_INPUT_TOKENS = {
     "small-model": 49152,
     # local-model: motore a 196608, il tetto storico sta ancora dentro.
     "local-model": 163840,
-    # moe-model: motore a 262144; si tiene lo stesso tetto conservativo di
-    # local-model (163840 = 20 x 8192) finche' non si misura il prefill reale.
+    # moe-model/moe-amd-model: motore a 262144; si tiene lo stesso tetto
+    # conservativo di local-model (163840 = 20 x 8192) finche' non si misura
+    # il prefill reale.
     "moe-model": 163840,
+    "moe-amd-model": 163840,
 }
 
 # T (split+compress della coda): la massa spesso e' nell'ultimo messaggio
@@ -3286,8 +3297,9 @@ class ReasoningClamp(CustomLogger):
 
         Percorso normale: e' il modello della richiesta stesso (richiesta
         utente 2026-10-28). Eccezione COMPACTOR_OVERRIDE: i modelli single-slot
-        di llama-swap (local-model, moe-model) delegano a un ALTRO modello locale, perche'
-        compattare con se stessi su uno slot unico significa mettersi in coda
+        di llama-swap (local-model, moe-model, moe-amd-model) delegano a un ALTRO
+        modello locale, perche' compattare con se stessi su uno slot unico
+        significa mettersi in coda
         dietro la richiesta e andare in TimeoutError (richiesta utente
         2026-11-02). Un override verso se stesso o vuoto vale come "nessun
         override".
@@ -3661,8 +3673,8 @@ class ReasoningClamp(CustomLogger):
         (richiesta utente 2026-10-28: niente piu' pool dinamico di modelli
         altrui - un chunk viene riassunto dallo stesso modello che il client
         ha chiamato), salvo COMPACTOR_OVERRIDE per i single-slot di llama-swap
-        (local-model/moe-model -> small-model, richiesta utente 2026-11-02). Resta il
-        budget di tempo WORKER_TIME_BUDGET_S: pool di
+        (local-model/moe-model/moe-amd-model -> small-model, richiesta utente
+        2026-11-02). Resta il budget di tempo WORKER_TIME_BUDGET_S: pool di
         UN elemento, quindi un solo tentativo per chunk; se fallisce si
         tengono i PARZIALI gia' prodotti (almeno un chunk riassunto =
         compressione utile, il livello successivo della cascata completa se
@@ -4854,7 +4866,7 @@ class ReasoningClamp(CustomLogger):
             # DIRETTE; la semantic cache Redis non passa di qui (chiamata
             # interna senza kwargs) e usa router_settings.fallbacks.
             data["fallbacks"] = ["embedding-model-cheap"]
-        elif model in ("local-model", "moe-model"):
+        elif model in ("local-model", "moe-model", "moe-amd-model"):
             # nessun fallback (modello locale autonomo; richiesta utente
             # 2026-10-25: small-model non e' piu' un gradino della catena)
             data["fallbacks"] = []
@@ -4921,10 +4933,11 @@ class ReasoningClamp(CustomLogger):
         # default|auto|model|omit|unset|provider-default forzano l'OMISSIONE
         # (annullano anche un "medium" mandato dal client; "default" e' una
         # keyword, non un valore: non parte nemmeno verso chi lo elenca).
-        # ECCEZIONE 2026-12-21: DEFAULT_EFFORT_BY_MODEL (moe-model -> xhigh).
-        # Per moe-model assenza, valore vuoto e keyword di omissione vengono
-        # forzati a xhigh: "default"/"omit" NON tornano al default del modello
-        # ma a xhigh. Un effort esplicito diverso resta quello richiesto.
+        # ECCEZIONE 2026-12-21: DEFAULT_EFFORT_BY_MODEL (moe-model e
+        # moe-amd-model -> xhigh). Per questi modelli assenza, valore vuoto e
+        # keyword di omissione vengono forzati a xhigh: "default"/"omit" NON
+        # tornano al default del modello ma a xhigh. Un effort esplicito
+        # diverso resta quello richiesto.
         # _normalize_effort traduce
         # xhigh/max nel MASSIMO valido del modello, in modo idempotente.
         # Il default di un eventuale litellm_params si fonderebbe DOPO questo

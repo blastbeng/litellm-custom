@@ -43,10 +43,10 @@ model_list:
   # a 160k, bruciando ~250k token di contesto del client per niente.
 
   # --- Modelli locali (PC 192.168.1.29, llama-swap: una richiesta alla volta) ---
-  # local-model e' il modello principale; moe-model e' un secondo chat locale
-  # autonomo (262144); small-model e' un modello autonomo
-  # invocabile direttamente e come fallback e' solo il PRIMO target di
-  # synthetic/syn:small:text (reasoning_clamp).
+  # local-model e' il modello principale; moe-model e moe-amd-model sono chat
+  # locali autonomi (262144; il secondo solo RX 7800 XT); small-model e' un
+  # modello autonomo invocabile direttamente e come fallback e' solo il PRIMO
+  # target di synthetic/syn:small:text (reasoning_clamp).
   # Se tutti sono occupi/spenti restituiscono l'errore (comportamento voluto).
   - model_name: local-model
     litellm_params:
@@ -111,6 +111,27 @@ model_list:
       allowed_fails_policy: *backend_cooldown
       cooldown_time: 45
       id: local-moe-backend
+      # Contesto lato engine: 262144 (llama-swap listing: context_length /
+      # context_window 262144, n_ctx 262144). Allineato a CONTEXT_BY_PREFIX.
+      max_input_tokens: 262144
+      max_output_tokens: 131072
+      max_tokens: 131072
+
+  # Stesso modello di moe-model ma solo sulla RX 7800 XT (Vulkan1):
+  # configurazione identica per quant/contesto/vision/sampling (262144).
+  # Default reasoning_effort = xhigh in reasoning_clamp.py (stessa eccezione
+  # di moe-model, anche per default/omit o richieste senza effort).
+  - model_name: moe-amd-model
+    litellm_params:
+      model: openai/moe-amd-model
+      api_base: http://llama-gate/v1
+      api_key: dummy
+      timeout: 1800
+    model_info:
+      supports_vision: true
+      allowed_fails_policy: *backend_cooldown
+      cooldown_time: 45
+      id: local-moe-amd-backend
       # Contesto lato engine: 262144 (llama-swap listing: context_length /
       # context_window 262144, n_ctx 262144). Allineato a CONTEXT_BY_PREFIX.
       max_input_tokens: 262144
@@ -737,8 +758,8 @@ litellm_settings:
   # modelli REALE dell'endpoint invece di quella statica
   check_provider_endpoint: true
   # Callback reasoning_clamp: NESSUN reasoning_effort di default (vale quello
-  # del modello), con l'UNICA eccezione moe-model -> xhigh (anche per valori
-  # speciali default|auto|model|omit|unset|provider-default), override
+  # del modello), con l'UNICA eccezione moe-model/moe-amd-model -> xhigh (anche
+  # per valori speciali default|auto|model|omit|unset|provider-default), override
   # per-richiesta con l'header x-litellm-reasoning-effort / x-reasoning-effort
   # (l'header VINCE sul body; per gli altri modelli default|auto|model|omit|
   # unset tornano al default del modello) e normalizzazione automatica/

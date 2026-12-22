@@ -51,7 +51,7 @@ del contesto ora la fa **headroom** dentro litellm (vedi sotto).
 | `groq-gw`, `gemini-gw` | `provider-gw/gw.py` (generic) | listing with `ID_PREFIX`, `PATH_PRE`, last-good cache |
 | `cloudflare-gw` | `cloudflare-gw/gw.py` (dedicated) | Workers AI listing from the REST search endpoint, rewritten as OpenAI `/v1/models`: id prefix `cloudflare/`, property mapping (`context_length`, `pricing`, `reasoning_parameters`), free-plan / deprecated / `-lora` filters, last-good cache |
 | `qwencloud-gw` | `qwencloud-gw/gw.py` (dedicated) | QwenCloud Token Plan listing: `*/models`→`/compatible-mode/v1/models`, id prefix `qwencloud/`, static per-model metadata from QwenCloud docs (`context_length`, `max_output_tokens`, `supports_vision`/`supports_video_input`, `reasoning_parameters.efforts`), non-chat filter (image/video/audio/tts/asr/realtime/wan/happywan/decision-model), last-good cache; Authorization forwarded (listing requires the key). Chat/SSE pass through untouched (api_base is already the native path) |
-| `reasoning_clamp.py` | litellm callback | `reasoning_effort` policy (no injected default except `moe-model` → `xhigh`, `x-litellm-reasoning-effort`/`x-reasoning-effort` header wins over the body, per-provider normalization) + fallback policy + semantic-cache opt-in (`Cache-Control`) |
+| `reasoning_clamp.py` | litellm callback | `reasoning_effort` policy (no injected default except `moe-model`/`moe-amd-model` → `xhigh`, `x-litellm-reasoning-effort`/`x-reasoning-effort` header wins over the body, per-provider normalization) + fallback policy + semantic-cache opt-in (`Cache-Control`) |
 | `headroom_callback.py` | litellm callback | `HeadroomUserClamp` (headroom-ai): comprime **in-process** tool output e messaggi utente strutturati (JSON/CSV) con `compress_user_messages=True`, fail-open (un errore logga un warning e la richiesta prosegue invariata). Tre strati limitano la perdita dei tool output (2026-11-19): (1) gli ultimi `HR_PROTECT_LAST` messaggi (default 6) restano verbatim — il tool output che l'agente sta leggendo e' sempre integro; (2) i tool di lettura (`*file_read*`, `*grep*`, `*glob*`, …) sono esclusi dal path lossy perché AiderDesk manda nomi qualificati (`power---file_read`) che i default upstream non matchano; (3) i messaggi `user` che sembrano dump di log restano protetti (`ProtectRecentAndLogs`). **Quarto strato (2026-11-24): regime scelto per richiesta.** Riprodotto in container su un trascritto agentico di 12 turni (34 993 token di log nei tool output): il regime upstream lo riduceva a 3 742 token (-89 %) sostituendo 11 tool output su 12 con `[N lines omitted … hash=…]`, e i tre strati coprivano solo ~1,5 turni. Ora le richieste **agentiche** (`tools`/`functions` nel body, oppure storia con `role: tool`, `tool_calls`, `function_call`, o Responses `function_call_output`) usano `mode="agent"` di headroom (lossless con `verify_lossless`: nessun marcatore, nessuna rimozione — misurato: stesso trascritto 34 993 → 34 993, e in questo stack headroom comprimeva *solo* dump di log e array JSON, quindi il regime lossless costa ~0); le altre (chat, log analysis, RAG) tengono il regime lossy di prima con `compress_user_messages=True`. Override: header `x-headroom-mode: off / lossless / lossy`, poi `HR_MODE` (globale), poi `HR_AGENT_MODE` (default `lossless`). Ogni richiesta lascia una riga `[headroom] <mode> <model>: N -> M tok` (prima non c'era **nessuna** riga headroom, quindi non si distingueva "non comprime" da "fallisce in silenzio"). Prosa e codice restano intatti e **Kompress/ML non e' installato** (nessuna AI locale). litellm 1.109 rifiuta il path alla classe (serve un'istanza, come `rclamp`) e invoca l'hook solo se `async_pre_call_hook` e' definito nella classe concreta: per questo la sottoclasse lo ri-dichiara. Senza `transformers` il callback registra la **stima** come backend tokenizer HuggingFace (`_force_estimation_without_transformers`): headroom 0.41.0 importa `transformers` fuori dal `try` e per i modelli qwen/deepseek/llama l'eccezione annullava l'intera compressione ("Compression failed … No module named 'transformers'") |
 | `Dockerfile.litellm` | build di `litellm-headroom:local` | litellm upstream **+ headroom-ai** nel venv `/app/.venv`. litellm resta pinnato alla versione del base image (headroom-ai lo aggiornerebbe: senza constraint pip passa 1.109.0 → 1.109.1). Buildata da `manage-docker` (e a mano con `docker compose build litellm`) |
 | `llmtrim` (external) | `/opt/docker/compose/llmtrim` | **disattivato il 2026-11-14** — nessun hop proxy tra litellm e i provider |
@@ -276,7 +276,7 @@ models: PC off → 503 in ~2s, huge model loading → up to 30 min.
   (it would 404, and the OpenAI video route is async/`Sora`-shaped);
   stable-diffusion.cpp serves video from `/v1/images/generations` too.
 - **The chat models of llama-swap keep their unprefixed names**
-  (`local-model`, `moe-model`, `small-model`, `embedding-model`), with their explicit
+  (`local-model`, `moe-model`, `moe-amd-model`, `small-model`, `embedding-model`), with their explicit
   entries and real contexts — that is why a single `llama-swap/*` wildcard is
   *not* used: it would swallow them too.
 - **No fallback** (user request 2026-10-16) — see the fallback policy below.
@@ -317,6 +317,8 @@ Chains (per-request, implemented in `reasoning_clamp.py`):
 - **`local-model`** (requested directly) → **no fallback**.
 - **`moe-model`** (requested directly) → **no fallback** (standalone local
   llama-swap model, 262144 context).
+- **`moe-amd-model`** (requested directly) → **no fallback** (standalone local
+  llama-swap model on the AMD GPU only, 262144 context).
 - **`small-model`** (requested directly) → **no fallback**: it is a *step* of
   the chains above, not a chain owner.
 - **`embedding-model`** (requested directly) → **`embedding-model-cheap`**
@@ -343,18 +345,19 @@ callback sets an explicit `fallbacks` list (often empty) on every request.
 ## `reasoning_effort` handling
 
 Rule (2026-12-06, supersedes 2026-12-04 / 2026-11-14; `moe-model` exception
-added 2026-12-21): **nothing is injected by default**. If the client sends no
-`reasoning_effort` and no header asks for one, the parameter is **not sent**
-and the model's **own** default applies — whatever the provider picked
-(`medium`, `high`, or nothing at all). No default lives in `config.yaml`.
+added 2026-12-21, extended to `moe-amd-model`): **nothing is injected by default**.
+If the client sends no `reasoning_effort` and no header asks for one, the
+parameter is **not sent** and the model's **own** default applies — whatever
+the provider picked (`medium`, `high`, or nothing at all). No default lives in
+`config.yaml`.
 
-**Exception — `moe-model`**: it defaults to **`xhigh`**. For a direct request
-to `moe-model` with no usable effort in the header or body — including an
-empty value and the omit keywords below — `reasoning_clamp` injects
-`reasoning_effort: "xhigh"`. An explicit real value (`low`, `high`, …) is
-still honoured and normalized; `medium` clamps down to `low` on its
-`low/high/xhigh` vocabulary. This exception lives in `reasoning_clamp.py`
-(`DEFAULT_EFFORT_BY_MODEL`), not in `config.yaml`.
+**Exception — `moe-model` and `moe-amd-model`**: they default to **`xhigh`**.
+For a direct request to either model with no usable effort in the header or
+body — including an empty value and the omit keywords below —
+`reasoning_clamp` injects `reasoning_effort: "xhigh"`. An explicit real value
+(`low`, `high`, …) is still honoured and normalized; `medium` clamps down to
+`low` on their `low/high/xhigh` vocabulary. This exception lives in
+`reasoning_clamp.py` (`DEFAULT_EFFORT_BY_MODEL`), not in `config.yaml`.
 
 Per-request override — the **header wins over the body**:
 
@@ -380,9 +383,9 @@ The special values `default|auto|model|omit|unset|provider-default` force
 cancel a `medium` sent by the client). `default` is a keyword here, not a
 provider value — even a provider that lists `default` (Groq `qwen/*`) never
 receives it; `none` is a real value and *is* sent when the model supports it.
-**`moe-model` exception:** these omit keywords are forced to `xhigh` as well,
-so they cannot opt out of `xhigh`; send an explicit supported value such as
-`low` instead.
+**`moe-model` / `moe-amd-model` exception:** these omit keywords are forced to
+`xhigh` as well, so they cannot opt out of `xhigh`; send an explicit supported
+value such as `low` instead.
 
 Normalization is automatic and **idempotent** (`_normalize_effort`): a value
 already in the model vocabulary is kept; `xhigh`/`max` become that model's
@@ -419,7 +422,7 @@ published *and* the deployment points at one of them, the parameter is
 | `cloudflare/*` | per model, from the listing `supported_efforts` (cloudflare-gw synthesizes `reasoning_parameters.efforts`) | `xhigh`/`max` → the model's top valid value; **no published list** → parameter removed, Cloudflare default applies |
 | `qwencloud/*` | per model, from the listing `reasoning_parameters.efforts` (qwencloud-gw injects it from the QwenCloud docs) | `xhigh`/`max` → the model's top valid value; model known from the listing **without** a vocabulary → parameter removed; listing not read yet → value passed unchanged |
 | `openrouter/*`, `ollama-cloud/*` | not declared by the endpoint | value passed **unchanged** (OpenRouter documents `max/xhigh/high/medium/low/minimal/none`) |
-| `moe-model` (local) | `low/high/xhigh` (`EFFORTS_BY_MODEL` + dynamic llama-swap listing) | absent/empty/omit keyword → **`xhigh`**; explicit value normalized |
+| `moe-model`, `moe-amd-model` (local) | `low/high/xhigh` (`EFFORTS_BY_MODEL` + dynamic llama-swap listing) | absent/empty/omit keyword → **`xhigh`**; explicit value normalized |
 | everything else (other local models, future prefixes) | not declared | value passed unchanged |
 
 Every decision is logged, except a plain body `keep`/`pass`/`omit`. The
@@ -435,20 +438,22 @@ that attempt and no source (the value comes from the body):
 [reasoning_clamp] groq/allam-2-7b: reasoning_effort header=high -> drop
 [reasoning_clamp] openrouter/free: reasoning_effort header=xhigh -> pass xhigh
 [reasoning_clamp] moe-model: reasoning_effort default=xhigh -> pass xhigh
+[reasoning_clamp] moe-amd-model: reasoning_effort default=xhigh -> pass xhigh
 [reasoning_clamp] openai/syn:small:text: reasoning_effort xhigh -> clamp-max high
 ```
 
 The last line is the deployment hop (a fallback repairing the value on the
 concrete model). A **header** value always logs, even when it is kept;
 a body value logs only when the action is not `keep`/`pass`/`omit`; the
-`moe-model` default always logs, including when it overrides an omit keyword.
+`moe-model` / `moe-amd-model` default always logs, including when it overrides
+an omit keyword.
 
 Defaults **cannot** live in `litellm_params`: litellm merges those *after*
 `async_pre_call_hook`, so a static value would override the normalization (and
 the old static `medium` on `openrouter/*` / `ollama-cloud/*` made
 `/v1/messages` fail); they were removed from `config.yaml` and
-`config.example.yaml`. The only injected default (`moe-model` → `xhigh`) lives
-in `reasoning_clamp.py` (`DEFAULT_EFFORT_BY_MODEL`).
+`config.example.yaml`. The only injected defaults (`moe-model`/`moe-amd-model`
+→ `xhigh`) live in `reasoning_clamp.py` (`DEFAULT_EFFORT_BY_MODEL`).
 
 ### `/v1/messages` (Anthropic route)
 
@@ -497,7 +502,7 @@ all is still refused). With
 `enable_pre_call_checks: false` litellm performs **no** context check at all,
 so a big-prompt request kills the **whole fallback chain**
 (`synthetic/*` has no fallback since 2026-10-28; 196608 for `local-model`
-since 2026-11-23, 262144 for `moe-model` and 65536 for `small-model` since 2026-12-06, 131072 floor for the synthetic wildcard — real
+since 2026-11-23, 262144 for `moe-model`/`moe-amd-model` and 65536 for `small-model` since 2026-12-06, 131072 floor for the synthetic wildcard — real
 per-model contexts via `_window_for`).
 
 `reasoning_clamp.py` therefore clamps `max_tokens` (and
@@ -560,7 +565,7 @@ since 2026-12-06 (Q5_K_M quant, mmproj-f16, DFlash draft, q8_0 KV; it ran
 never loaded: CUDA OOM in the load-time warm-up, 245760 left only
 1148 MiB) while `local-model` stays at **196608** — Strata `--context
 196608` on the RX 7800 XT, lowered from 262144 on 2026-11-23 — and
-`moe-model` (llama-server, Qwen4-35B-A3B MoE) is **262144**.
+`moe-model` / `moe-amd-model` (llama-server, Qwen4-35B-A3B MoE) are **262144**.
 The old 163840 was a stale local cap: the clamp was budgeting 98k tokens less
 than the engine really had. **synthetic is
 13 explicit entries** (12 chat + the nomic embedding) with the real per-model contexts exposed on `/v1/models`
@@ -666,7 +671,7 @@ tier. **Tier 0 — free**: `openrouter/free`,
 gateway/brand name contains `free`, models whose gateway `/models` listing
 declares a zero price (captured live during wildcard expansion — a provider
 listing a new free model is picked up without code changes), and the local
-hardware models (`small-model`, `local-model`, `moe-model` — own GPU, zero cost).
+hardware models (`small-model`, `local-model`, `moe-model`, `moe-amd-model` — own GPU, zero cost).
 **Tier 1 — cheap**: first the **listing price** when known — prompt price ≤
 `CHEAP_PRICE_USD_PER_TOKEN = 5e-7` (≈ $0.50/M prompt tokens; zero ⇒ tier 0,
 hidden/negative prices are ignored) — otherwise **29 name patterns**: `gpt-oss`,
@@ -721,7 +726,7 @@ choice is not controllable.
 |---|---|---|
 | **B** | Compact the **history** (everything before the last `user` message) with the **request's own model** (2026-10-28), 45 s, no retries, no fallbacks. Legacy wildcard-name requests only: the dynamic pool in cost-tier order, `COMPACTOR_MODELS` first inside a tier. | Faithful summary |
 | **C** | `litellm.compression.compress()` — BM25 scoring, low-relevance messages replaced by stubs, system/last-user/last-assistant protected. **Zero LLM calls**, target = 55 % of the context. **Skipped on agentic requests** (body with `tools`/`functions`, or history with `role: tool`, `tool_calls`, `function_call`, or Responses `function_call_output`): on a tool-calling loop the stub is worse than the 413 because the model believes the output is retrievable. Applied only when it actually **settles** the request (`_settled`, measured with the proxy's own estimator — litellm reports on a different scale: 174 197 claimed vs ~261 k estimated); otherwise it is discarded and the cascade continues on the pristine transcript (2026-11-24: on a 12 GB local model C saved only 16 %, T2 then summarised already-stubbed text and E re-summarised the result — pure churn). | **Yes** — the `litellm_content_retrieve` tool is *not* injected and the originals are *not* kept: nothing in this stack serves that tool, so a stub is gone for good. That is why C comes after B, and why the stub's "Use litellm_content_retrieve" sentence is rewritten into an explicit "removed for good" note (`_honest_stubs`) so no client chases a tool that does not exist. |
-| **T** | **Split + compress the oversized last `user` message** — the mass often sits in the agent's compiled prompt, which B/C/E keep verbatim. Anchors are preserved verbatim (head 3000 chars / tail 6000 chars, the client's current request lives at the tail) and the middle is chunked (max 8; 90k tokens for cloud workers, up to `COMPACTOR_INPUT_TOKENS` — **163 840** for `local-model` / `moe-model`, **49 152** for `small-model`, measured in *estimated tokens* not chars) and summarised by the **request's own model**. A structured note marks the compression. | Yes (middle only) |
+| **T** | **Split + compress the oversized last `user` message** — the mass often sits in the agent's compiled prompt, which B/C/E keep verbatim. Anchors are preserved verbatim (head 3000 chars / tail 6000 chars, the client's current request lives at the tail) and the middle is chunked (max 8; 90k tokens for cloud workers, up to `COMPACTOR_INPUT_TOKENS` — **163 840** for `local-model` / `moe-model` / `moe-amd-model`, **49 152** for `small-model`, measured in *estimated tokens* not chars) and summarised by the **request's own model**. A structured note marks the compression. | Yes (middle only) |
 | **T2** | **Compress the messages after the last `user` message in place** (tool results, assistant turns) — B/C/E keep the whole tail verbatim and T only touches the last `user` message, so when the mass sits in oversized tool results none of them can help (incident 2026-10-06: 126 640-token tail of which only 842 tokens in the last `user` message). Biggest message first, one at a time, re-estimating after each until the estimate is ≤ **95 % of the context**; only the text `content` is replaced with a summary note — roles, `tool_call_id` and `tool_calls` stay intact so no orphaned tool result 400s. | Yes |
 | **E** | Map/reduce over the whole history: ≤ 90k-token chunks (max 8, same local cap as T), each summarised by the **request's own model** (`MAP_TIMEOUT_S = 420 s` each — a 163k-token chunk on the 3060 is ~230 s of prefill + synthesis, measured), partials re-placed before the current request. | Yes |
 | **T3** | **Deterministic truncation, no model involved**: keeps head (35 %) and tail of the oversized messages after the last `user` message (and the middle of the last `user` message) and drops the centre, re-estimating after each cut until the estimate is ≤ **95 % of the context**. Last chance before the 413 — it is the only level that *always* gains when T/T2 cannot (short last `user`, compactor down/OOM/quarantined). Incident 2026-11-20 17:23: tail 260 578 tokens, last `user` 536, `small-model` dead → T skipped, T2 `no-gain`, deterministic 413. | Yes (middle of tool results dropped) |
@@ -1052,9 +1057,10 @@ mmproj-f16, DFlash draft, q8_0 KV; 81920/98304 earlier the same day, 196608 from
 229376 before, and the 262144 it declared earlier never loaded — CUDA OOM in
 the load-time warm-up — and every compaction call failed, which is what
 turned a big prompt into a 413). `local-model` is Strata, `--context 196608` since 2026-11-23 (was
-229376, and 262144 before that). `moe-model` (Qwen4-35B-A3B MoE, llama-server)
-exposes **262144**, supports `reasoning_effort` `low`/`high`/`xhigh` and
-defaults to `xhigh` in `reasoning_clamp.py`. The upstream rejects oversized requests with its
+229376, and 262144 before that). `moe-model` and `moe-amd-model` (Qwen4-35B-A3B
+MoE, llama-server; the latter pinned to the RX 7800 XT only) expose **262144**,
+support `reasoning_effort` `low`/`high`/`xhigh` and default to `xhigh` in
+`reasoning_clamp.py`. The upstream rejects oversized requests with its
 own 400 (see **Context clamp** above), consistent with `model_info` in config.
 A context flip must be kept in sync in **four** places: llama-swap's `cmd`
 (`--ctx-size`) and its `capabilities.context`, `config.yaml` (`model_info`),
