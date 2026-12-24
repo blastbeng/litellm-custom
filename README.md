@@ -260,17 +260,21 @@ appear/disappear here without touching this config:
 
 | wildcard / route | upstream endpoint | native ids (qwen-moe stack, 2026-12-24) |
 |---|---|---|
-| `llama-swap/img-*` | `POST /v1/images/generations` | `img-edit-qwen21` |
-| `llama-swap/vid-*` | `POST /v1/images/generations` | `vid-latentsync` |
+| `llama-swap/img-*` | `POST /v1/images/generations` | `img-edit-qwen21` (edit calls use `/v1/images/edits`) |
+| `llama-swap/vid-*` | `POST /v1/tasks/run` (audio.cpp LatentSync) | `vid-latentsync` |
 | `llama-swap/tts-*` | `POST /v1/audio/speech` | `tts-voxcpm2` |
 | `llama-swap/music-*` | `POST /v1/audio/speech` | `music-minimax3`, `music-stable-audio`, `music-stable-sfx`, `music-ace-step` |
 
 **qwen-moe-stack caveat:** the current stack also serves unprefixed image ids
 `flux-schnell`, `flux-schnell-amd`, `qwen-image`, `krea2` and the ComfyUI video
 proxy `comfyui_auto`; those do **not** match the `img-*` / `vid-*` wildcards.
-OpenWebUI's image/video connections point directly at llama-swap
-(`scripts/openwebui-media-config.py`), not through litellm. If they must be
-exposed via litellm, add explicit model entries or prefixed ids.
+OpenWebUI's image/video connections and `scripts/media/local_short.py` call
+llama-swap directly (`/v1`, `/comfyui`, `/v1/tasks/run`), not through litellm.
+The `llama-swap/vid-*` wildcard remains declared as `image_generation` for the
+legacy sd.cpp video route; `vid-latentsync` is invoked with
+`POST /upstream/vid-latentsync/v1/tasks/run` and is not expected to work through
+that wildcard. If the unprefixed ids must be exposed via litellm, add explicit
+model entries or prefixed ids.
 
 Public name `llama-swap/img-edit-qwen21`; the upstream receives the **native**
 id `img-edit-qwen21` (`PatternMatchRouter` capture → `openai/img-edit-qwen21`, then
@@ -279,9 +283,10 @@ models: PC off → 503 in ~2s, huge model loading → up to 30 min.
 
 - **The `llama-swap/` prefix is mandatory**: `get_known_models_from_wildcard`
   does `split("/", 1)` and expands **nothing** without a `/`.
-- **Video goes through the image endpoint**: llama-swap has no `/v1/videos`
-  (it would 404, and the OpenAI video route is async/`Sora`-shaped);
-  stable-diffusion.cpp serves video from `/v1/images/generations` too.
+- **Video is not one endpoint in the current stack**: LTX video goes through
+  ComfyUI (`/comfyui/` → `comfyui_auto`), LatentSync through `/v1/tasks/run`
+  (`vid-latentsync`). The old sd.cpp `/v1/images/generations` video route
+  belonged to the removed `qwen-flash-media-stack-linux`.
 - **The chat models of llama-swap keep their unprefixed names**
   (`moe-model`, `moe-amd-model`, `fast-model`, `embedding-model`), with their explicit
   entries and real contexts — that is why a single `llama-swap/*` wildcard is
