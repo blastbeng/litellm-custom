@@ -42,64 +42,12 @@ model_list:
   # partiva a ~299.638 tok stimati su contesto 196608 mentre AiderDesk compatta
   # a 160k, bruciando ~250k token di contesto del client per niente.
 
-  # --- Modelli locali (PC 192.168.1.29, llama-swap: una richiesta alla volta) ---
-  # local-model e' il modello principale; moe-model e moe-amd-model sono chat
-  # locali autonomi (262144; il secondo solo RX 7800 XT); small-model e' un
-  # modello autonomo invocabile direttamente e come fallback e' solo il PRIMO
-  # target di synthetic/syn:small:text (reasoning_clamp).
-  # Se tutti sono occupi/spenti restituiscono l'errore (comportamento voluto).
-  - model_name: local-model
-    litellm_params:
-      model: openai/local-model
-      # gate locale: se blastpc non risponde al TCP/TLS entro ~2s risponde 503
-      # subito (PC spento), altrimenti fa da tubo trasparente - vedi
-      # llama-gate/gate.py. GATE_TLS=auto: llama-swap rispondendo in http
-      # (senza ssl, dal 2026-10-02) la gate fa tubo in chiaro, ma se tornasse
-      # su https self-signed termina lei il TLS - qui resta SEMPRE HTTP in
-      # chiaro comunque vada l'upstream. Serve perche'
-      # litellm ha un SOLO timeout per
-      # l'intera richiesta (httpx, connect incluso): senza gate, un timeout
-      # lungo validerebbe anche il caso "PC spento" (appendersi per mezz'ora),
-      # e un timeout corto troncherebbe i modelli enormi.
-      api_base: http://llama-gate/v1
-      api_key: dummy
-      # NIENTE max_parallel_requests: in v1.104.0 lo slot non viene rilasciato
-      # dopo la prima richiesta (bug upstream) e il modello morirebbe dopo il
-      # primo uso. La serializzazione la fa gia' llama-swap (una richiesta
-      # alla volta, in coda).
-      # PC acceso: modelli enormi (caricamento + inferenza) possono impiegare
-      # 10-20 minuti -> 30 min di tetto. PC spento: la gate 503 in ~2s.
-      timeout: 1800
-    model_info:
-      supports_vision: true
-      # Cooldown per i deployment: UN fallo infrastrutturale
-      # (503/429/timeout/5xx) mette il deployment in cooldown 45s invece di
-      # bruciare i 3 retry globali su un membro morto. Le voci NOMINATE sono
-      # l'unico modo perche' il cooldown valga anche su un gruppo a
-      # deployment singolo (litellm protegge i gruppi a un solo membro).
-      allowed_fails_policy: &backend_cooldown
-        ServiceUnavailableErrorAllowedFails: 1
-        RateLimitErrorAllowedFails: 1
-        TimeoutErrorAllowedFails: 1
-        BadGatewayErrorAllowedFails: 1
-        InternalServerErrorAllowedFails: 1
-      cooldown_time: 45
-      id: local-qwen-backend
-      # contesto lato engine: 196608, allineato a llama-swap
-      # (capabilities.context e Strata --context, 2026-11-23).
-      # Deve restare il contesto VERO: reasoning_clamp dimensiona su questo
-      # la cascata di compattazione.
-      max_input_tokens: 196608
-      max_output_tokens: 131072
-      max_tokens: 131072
-
-
-  # --- Terzo modello locale (PC 192.168.1.29, llama-swap): modello autonomo ---
+  # --- Modelli locali (PC 192.168.1.29, llama-swap) ---
   # Qwen4-35B-A3B MoE (abliterated) esposto da llama-swap come "moe-model":
   # 262144 di contesto, vision (text+image->text), reasoning low/high/xhigh.
   # Default reasoning_effort = xhigh in reasoning_clamp.py (anche se header/
   # body mandano default/omit o non mandano nulla).
-  # Stessa gate di local-model; nessun fallback (modello autonomo).
+  # Stessa gate degli altri modelli locali; nessun fallback (modello autonomo).
   - model_name: moe-model
     litellm_params:
       model: openai/moe-model
@@ -108,7 +56,12 @@ model_list:
       timeout: 1800
     model_info:
       supports_vision: true
-      allowed_fails_policy: *backend_cooldown
+      allowed_fails_policy: &backend_cooldown
+        ServiceUnavailableErrorAllowedFails: 1
+        RateLimitErrorAllowedFails: 1
+        TimeoutErrorAllowedFails: 1
+        BadGatewayErrorAllowedFails: 1
+        InternalServerErrorAllowedFails: 1
       cooldown_time: 45
       id: local-moe-backend
       # Contesto lato engine: 262144 (llama-swap listing: context_length /
@@ -138,15 +91,13 @@ model_list:
       max_output_tokens: 131072
       max_tokens: 131072
 
-  # --- Secondo modello locale (PC 192.168.1.29, llama-swap): modello autonomo,
-  # invocabile direttamente; e' l'ULTIMO ricorso di fallback di TUTTI i
-  # modelli (richiesta utente 2026-10-02, vedi reasoning_clamp) e l'UNICO
-  # target di synthetic/syn:small:text e synthetic/syn:small:vision
-  # (richiesta utente 2026-10-04: ALLINEATI). Non cade mai su se stesso.
-  # Stessa gate di local-model.
-  - model_name: small-model
+  # --- fast-model (PC 192.168.1.29, llama-swap): modello autonomo ---
+  # Ornith-1.5-9B uncensored i1 Q5_K_M + mmproj f16, CUDA0 (RTX 3060) only,
+  # 196608 di contesto, vision (text+image->text), tools, reasoning.
+  # Stessa gate degli altri modelli locali; nessun fallback.
+  - model_name: fast-model
     litellm_params:
-      model: openai/small-model
+      model: openai/fast-model
       api_base: http://llama-gate/v1
       api_key: dummy
       timeout: 1800
@@ -154,13 +105,8 @@ model_list:
       supports_vision: true
       allowed_fails_policy: *backend_cooldown
       cooldown_time: 45
-      id: local-small-backend
-      # 65536 = --ctx-size dello slot small-model dal 2026-12-06 (prima 81920
-      # e 98304 nello stesso giorno; fino al 2026-12-05 era 196608 su ENTRAMBI
-      # i locali). Deve restare ALLINEATO a llama-swap: se small-model muore la
-      # cascata di reasoning_clamp resta senza operaio e va in 413. Output a
-      # 65536: il clamp riduce max_tokens per stare nella finestra da 65536.
-      max_input_tokens: 65536
+      id: local-fast-backend
+      max_input_tokens: 196608
       max_output_tokens: 65536
       max_tokens: 65536
 
@@ -172,7 +118,7 @@ model_list:
   # non disponibile la richiesta cade qui (llama-swap: Qwen3-Embedding-0.6b
   # su CPU, 4096 token per richiesta: --ctx-size 4096 e, dal 2026-11-25, anche
   # -np 2 tolto -> UNO slot, come sul 142). Stessa gate di
-  # local-model/small-model: PC spento = 503 in ~2s (connect timeout), host che
+  # moe-model/fast-model: PC spento = 503 in ~2s (connect timeout), host che
   # rifiuta la porta = 503 in ~0.4s.
   - model_name: embedding-model
     litellm_params:
@@ -245,17 +191,17 @@ model_list:
   # e manda a llama-swap l'id NATIVO "img-flux-dev" (llama-swap vuole il suo
   # id, non il nome pubblico). Il nome PUBBLICO resta "llama-swap/img-flux-dev".
   # NON e' la wildcard generica "llama-swap/*": quella catturerebbe anche
-  # local-model/small-model/embedding-model, che qui sopra hanno gia' le loro
+  # moe-model/moe-amd-model/fast-model/embedding-model, che qui sopra hanno gia' le loro
   # entry esplicite con contesti reali.
   # mode: la ROTTA della richiesta sceglie l'endpoint (/v1/images/generations
   # o /v1/audio/speech), NON il mode; mode serve al listing, alle UI e alla
   # contabilita' - dichiararlo corretto costa zero e documenta l'uso.
   # NESSUN FALLBACK (richiesta utente 2026-10-16): la callback
   # reasoning_clamp azzera i fallback di OGNI "llama-swap/*" (media). Il
-  # motivo: un target CHAT (small-model) su una richiesta immagine/audio
+  # motivo: un target CHAT locale su una richiesta immagine/audio
   # risponderebbe 400 e non esiste un "equivalente" media su cui ripiegare -
   # l'errore dell'upstream deve arrivare al client cosi' com'e'.
-  # timeout 1800 + gate: stessa scelta di local-model (PC spento -> la gate
+  # timeout 1800 + gate: stessa scelta degli altri modelli locali (PC spento -> la gate
   # 503a in ~2s; modello enorme in caricamento -> fino a 30 min di tetto).
   - model_name: llama-swap/img-*
     litellm_params:
@@ -847,32 +793,26 @@ litellm_settings:
   drop_params: false
 
   # Fallback (richiesta utente 2026-11-24): le catene si fermano sui NOSTRI
-  # modelli, locali prima e poi i cloud gratuiti; small-model NON e' piu' il
-  # fallback universale di ogni modello (regola 2026-10-25, ancora valida per
-  # tutti i rami non elencati qui). Quando una catena si esaurisce l'errore
+  # modelli, locali prima e poi i cloud gratuiti; nessun modello locale e' il
+  # fallback universale di ogni modello. Quando una catena si esaurisce l'errore
   # dell'upstream arriva al client. Catene per-modello (via callback
   # reasoning_clamp, wildcard-safe):
   # (ollama-cloud/* resta ollama.com, provider cloud separato dai locali)
-  # - synthetic/*  -> NESSUN fallback (richiesta utente 2026-10-28: local-model
-  #   rimosso da ogni catena synthetic/*; restano solo le catene esatte
+  # - synthetic/*  -> NESSUN fallback (restano solo le catene esatte
   #   syn:small:text, syn:small:vision e l'embedding nomic qui sotto)
-  # - synthetic/syn:small:text -> small-model -> openrouter/free
-  #   (richiesta utente 2026-11-24: small-model e' il gemello LOCALE su
-  #   llama-swap - una richiesta alla volta, quindi regge quando il cloud e' a
-  #   quota o in 429 - poi il cloud GRATIS openrouter/free come rete di
-  #   sicurezza col PC spento: nomi concreti, il primo e' un deployment di
-  #   questa config, il secondo e' risolto dalla wildcard openrouter/* del
-  #   model_list - vedi reasoning_clamp, SYN_SMALL_TEXT_FALLBACKS)
-  # - synthetic/syn:small:vision -> IDENTICA a syn:small:text (richiesta utente
-  #   2026-10-14): small-model -> openrouter/free, stessi gradini e stesso
-  #   ordine. small-model dichiara supports_vision: true, quindi il gradino
-  #   locale serve anche l'input vision.
+  # - synthetic/syn:small:text -> fast-model -> openrouter/free
+  #   (fast-model e' il modello LOCALE su llama-swap sul 3060, poi il cloud
+  #   GRATIS openrouter/free come rete di sicurezza col PC spento: nomi concreti,
+  #   il primo e' un deployment di questa config, il secondo e' risolto dalla
+  #   wildcard openrouter/* del model_list - vedi reasoning_clamp,
+  #   SYN_SMALL_TEXT_FALLBACKS)
+  # - synthetic/syn:small:vision -> IDENTICA a syn:small:text: fast-model ->
+  #   openrouter/free, stessi gradini e stesso ordine. fast-model dichiara
+  #   supports_vision: true, quindi il gradino locale serve anche l'input vision.
   # - synthetic/hf:nomic-ai/nomic-embed-text-v1.5 -> embedding-model
   #   (embeddings: quando synthetic non e' disponibile la richiesta cade sul
   #   modello embedding di llama-swap; vedi reasoning_clamp)
-  # - local-model -> NESSUN fallback (richiesta utente 2026-10-25)
-  # - small-model -> NESSUN fallback (modello autonomo: la sua richiesta
-  #   diretta non rimbalza; resta gradino delle catene syn:small:*)
+  # - moe-model, moe-amd-model, fast-model -> NESSUN fallback (modelli autonomi)
   # - embedding-model -> embedding-model-cheap (richiesta utente 2026-11-25:
   #   stesso modello Qwen3-Embedding-0.6B sul 142, cosi' la cache semantica
   #   continua a embeddare col PC spento. E' l'UNICA catena embedding: un
@@ -892,9 +832,8 @@ litellm_settings:
   # (get_fallback_model_group: solo esatto / stripped-provider / "*"), quindi
   # la policy per-modello e' implementata nella callback reasoning_clamp via
   # litellm_params.fallbacks per-request, che OVERRIDE questa lista
-  # (router.py: kwargs.get("fallbacks", self.fallbacks)). La catch-all
-  # "*": ["small-model"] e' stata RIMOSSA (richiesta utente 2026-10-25): non
-  # resta alcuna lista catch-all.
+  # (router.py: kwargs.get("fallbacks", self.fallbacks)). Non resta alcuna
+  # lista catch-all.
   # UNICA eccezione statica (router_settings.fallbacks, qui sotto):
   # l'embedding della semantic cache. La cache Redis embedda ogni richiesta
   # con una chiamata INTERNA al Router, senza kwargs per-request: l'unico

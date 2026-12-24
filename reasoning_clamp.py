@@ -52,46 +52,37 @@ policy e' applicata QUI per-request tramite litellm_params.fallbacks, che
 OVERRIDE la lista di config (router.py: kwargs.get("fallbacks",
 self.fallbacks)):
 
-  REGOLA (richiesta utente 2026-10-25): small-model NON e' piu' un fallback
-  di NESSUN modello. Resta un modello autonomo, invocabile direttamente, ma
-  nessuna catena lo contiene piu': quando una catena si esaurisce l'errore
-  dell'upstream arriva al client.
-  SUPERATA IN PARTE il 2026-11-24 (richiesta utente: "we use just small-model
-  from llama-swap"): small-model torna a essere il gradino LOCALE di
-  syn:small:text/vision (SYN_SMALL_*_FALLBACKS), al posto del vecchio
-  gemello servito dall'Ollama locale, rimosso da tutto lo stack. Le richieste
-  DIRETTE a small-model restano senza fallback (fallbacks=[]).
+  REGOLA (richiesta utente 2026-10-25): nessun modello locale e' il fallback
+  universale di ogni modello. I modelli locali restano autonomi, invocabili
+  direttamente; quando una catena si esaurisce l'errore dell'upstream arriva
+  al client.
+  REGOLA (richiesta utente 2026-11-24): fast-model e' il gradino LOCALE di
+  syn:small:text/vision (SYN_SMALL_*_FALLBACKS). Le richieste DIRETTE a
+  moe-model, moe-amd-model e fast-model restano senza fallback (fallbacks=[]).
 
   REGOLA (richiesta utente 2026-10-28): le chiamate INTERNE della cascata
   (B/T/T2/E, riconosciute dal metadata interno) girano con fallbacks=[] -
   il clamp usa lo STESSO modello della richiesta e non hopa su altri modelli.
-  Nello stesso giro local-model e' stato rimosso dalla catena synthetic/*.
 
-- synthetic/*            -> [] (NESSUN fallback: local-model rimosso il
-  2026-10-28; restano solo i rami esatti qui sotto - syn:small:text,
-  syn:small:vision, embedding nomic)
-- synthetic/syn:small:text -> ["small-model","openrouter/free"]
-  (richiesta utente 2026-11-24: prima small-model di llama-swap - il gemello
-  locale, una richiesta alla volta, regge dove il cloud da 429/quota - poi il
-  cloud GRATIS come rete di sicurezza col PC spento. small-model e
-  openrouter/free sono nomi concreti: il primo e' un deployment di config, il
-  secondo lo risolve la wildcard openrouter/* del model_list - vedi la
-  definizione di SYN_SMALL_TEXT_FALLBACKS)
-- synthetic/syn:small:vision -> IDENTICA a syn:small:text (richiesta utente
-  2026-10-14): stessi gradini, stesso ordine. small-model dichiara
-  supports_vision: true, quindi il gradino locale serve anche l'input vision -
-  vedi SYN_SMALL_VISION_FALLBACKS)
+- synthetic/*            -> [] (NESSUN fallback; restano solo i rami esatti
+  qui sotto - syn:small:text, syn:small:vision, embedding nomic)
+- synthetic/syn:small:text -> ["fast-model","openrouter/free"]
+  (fast-model di llama-swap, una richiesta alla volta, regge dove il cloud
+  da 429/quota - poi il cloud GRATIS openrouter/free come rete di sicurezza
+  col PC spento. fast-model e openrouter/free sono nomi concreti: il primo e'
+  un deployment di config, il secondo lo risolve la wildcard openrouter/* del
+  model_list - vedi SYN_SMALL_TEXT_FALLBACKS)
+- synthetic/syn:small:vision -> IDENTICA a syn:small:text: stessi gradini,
+  stesso ordine. fast-model dichiara supports_vision: true, quindi il gradino
+  locale serve anche l'input vision - vedi SYN_SMALL_VISION_FALLBACKS)
 - synthetic/hf:nomic-ai/nomic-embed-text-v1.5 -> ["embedding-model"]
   (richiesta utente 2026-10-04: modello EMBEDDING su synthetic.new, endpoint
   /v1/embeddings; quando non disponibile cade sul modello omonimo di
   llama-swap, Qwen3-Embedding-0.6b. UN solo target: gli altri modelli
   llama-swap sono CHAT e su una richiesta embedding risponderebbero 400)
-- local-model       -> [] (nessun fallback: small-model non e' piu' un
-  gradino della catena - richiesta utente 2026-10-25)
 - moe-model         -> [] (modello locale autonomo, nessun fallback)
 - moe-amd-model     -> [] (modello locale autonomo su GPU AMD, nessun fallback)
-- small-model       -> [] (modello autonomo, mai fallback - richiesta
-  utente 2026-10-25)
+- fast-model        -> [] (modello locale autonomo, nessun fallback)
 - embedding-model   -> ["embedding-model-cheap"] (richiesta utente 2026-11-25:
   stesso modello Qwen3-Embedding-0.6B servito dal 142, cosi' anche le
   richieste embedding DIRETTE al 29 continuano quando il PC e' spento).
@@ -110,9 +101,8 @@ self.fallbacks)):
 - cheap/auto -> [] : endpoint GREZZO del 142 (Orange Pi); nessun fallback.
 - TUTTI gli altri (groq/*, gemini/*, openrouter/*, openrouter/free,
   ollama-cloud/* e QUALSIASI prefisso futuro)
-  -> []: nessun fallback (richiesta utente 2026-10-25). La catch-all
-  "*": ["small-model"] e' stata RIMOSSA da config.yaml; questo override
-  per-request rende comunque esplicito il vuoto su ogni modello.
+  -> []: nessun fallback (richiesta utente 2026-10-25). Nessuna catch-all:
+  questo override per-request rende esplicito il vuoto su ogni modello.
 
 Il provider e' dedotto dal nome pubblico del modello (prefisso "groq/",
 "gemini/"); si copre anche la forma nativa ("models/gemini-...") per
@@ -125,8 +115,8 @@ token del prompt col tokenizer REALE e risponde 400
 never truncated" - il testo NON e' di litellm, che con
 enable_pre_call_checks: false non fa alcun controllo), e litellm incapsula il
 400 come BadRequestError: cosi' una richiesta con prompt grande uccide la
-CATENA DI FALLBACK intera (synthetic/*; local-model era l'unico gradino fino
-al 2026-10-28, ora il ramo generico synthetic/* non ha fallback).
+CATENA DI FALLBACK intera (synthetic/*; il ramo generico synthetic/* non
+ha fallback).
 Strata puo' anche accorciare max_tokens DA SOLO (esatto, senza stima):
 "fit_max_tokens": true in strata-<model>.json sul PC (o About -> Model
 settings nella sua web UI) - restano da clampare i cloud (synthetic/* ecc.).
@@ -369,18 +359,15 @@ def _upstream_notice(text):
     head = text[:UPSTREAM_NOTICE_SCAN_CHARS]
     return any(marker in head for marker in UPSTREAM_NOTICE_MARKERS)
 
-# NOTA (richiesta utente 2026-10-25): small-model NON e' piu' un fallback di
-# NESSUN modello - nessuna costante FINAL_FALLBACK. Resta solo un modello
-# autonomo, invocabile direttamente; quando una catena si esaurisce l'errore
-# dell'upstream arriva al client.
+# NOTA (richiesta utente 2026-10-25): nessun modello locale e' un fallback
+# universale. Restano modelli autonomi, invocabili direttamente; quando una
+# catena si esaurisce l'errore dell'upstream arriva al client.
 
 # synthetic/syn:small:text (richiesta utente 2026-11-24): il primo gradino e'
-# il gemello LOCALE su llama-swap (small-model), poi il cloud GRATIS.
-#   1) small-model (llama-swap sul PC 192.168.1.29, via llama-gate -> 503 in
+# fast-model su llama-swap, poi il cloud GRATIS.
+#   1) fast-model (llama-swap sul PC 192.168.1.29, via llama-gate -> 503 in
 #      ~2s col PC spento; una richiesta alla volta, quindi regge quando il
-#      cloud e' a quota/429. Contesto reale 65536 (ex 81920/98304 il
-#      2026-12-06, 196608 fino al 2026-12-05): un prompt che lo supera
-#      puo' 400 qui, la catena prosegue - hop sprecato, non fatale)
+#      cloud e' a quota/429. Contesto reale 196608)
 #   2) openrouter/free (cloud, GRATIS: meta-router che sceglie da solo il
 #      miglior modello free disponibile lato OpenRouter)
 # Il nome cloud e' CONCRETO, risolto dalla wildcard "openrouter/*" del
@@ -388,22 +375,17 @@ def _upstream_notice(text):
 # PatternMatchRouter.route: "openrouter/free" matcha "openrouter/.*" e
 # instrada verso il gateway openrouter-gw) - verificato sul listing del
 # proxy, NON un prefisso fittizio.
-# STORIA: fino al 2026-11-24 il primo gradino era il gemello servito
-# dall'Ollama LOCALE del PC (server separato da llama-swap). Richiesta utente
-# 2026-11-24 ("we use just small-model from llama-swap"): quel server non si
-# usa piu' e il nome e' stato rimosso da TUTTO lo stack (qui, in config.yaml,
-# in config.example.yaml e nel README).
 # ORDINE: il gradino locale PRIMA (unico posto con i dati dell'utente; 503 in
 # ~2s col PC spento, quindi i cloud restano raggiungibili subito), il cloud
 # gratis come rete di sicurezza.
 SYN_SMALL_TEXT = "synthetic/syn:small:text"
-SYN_SMALL_TEXT_FALLBACKS = ["small-model", "openrouter/free"]
+SYN_SMALL_TEXT_FALLBACKS = ["fast-model", "openrouter/free"]
 
 # synthetic/syn:small:vision (richiesta utente 2026-10-14): catena IDENTICA a
 # syn:small:text - stessi gradini, stesso ordine. Definiti per ALIAS su
 # SYN_SMALL_TEXT_FALLBACKS cosi' le due catene non possono piu' divergere
 # (il ramo _apply resta separato solo per chiarezza dei commenti).
-# small-model dichiara supports_vision: true in config.yaml, quindi il gradino
+# fast-model dichiara supports_vision: true in config.yaml, quindi il gradino
 # locale serve anche l'input vision: nessun hop sprecato.
 SYN_SMALL_VISION = "synthetic/syn:small:vision"
 SYN_SMALL_VISION_FALLBACKS = list(SYN_SMALL_TEXT_FALLBACKS)
@@ -432,7 +414,7 @@ SYN_EMBED_FALLBACKS = ["embedding-model"]
 # spesso: le wildcard lo seguono DAL VIVO via check_provider_endpoint, quindi
 # un prefisso basta a coprire anche i modelli che verranno).
 # I modelli CHAT di llama-swap NON stanno sotto questo prefisso: restano
-# local-model / moe-model / moe-amd-model / small-model / embedding-model, con le loro entry esplicite e
+# moe-model / moe-amd-model / fast-model / embedding-model, con le loro entry esplicite e
 # i loro contesti. Quindi "llama-swap/" identifica UNIVOCAMENTE un media.
 # NESSUN FALLBACK (richiesta utente 2026-10-16): un target CHAT
 # su una richiesta immagine/audio risponderebbe 400 - hop inutile, e non
@@ -442,21 +424,16 @@ LLAMA_SWAP_MEDIA_PREFIX = "llama-swap/"
 
 # --- contesti (model_info.max_input_tokens di config.yaml) ---
 # Serve la mappa QUI perche' i modelli sono wildcard/custom:
-# litellm.get_max_tokens("local-model") fallisce ("isn't mapped yet") e il
+# litellm.get_max_tokens("moe-model") fallisce ("isn't mapped yet") e il
 # limite lo impone l'upstream. Valori ALLINEATI a config(.example).yaml:
 # un contesto cambiato li' va cambiato anche qui.
 CONTEXT_BY_PREFIX = (
-    # locali, ALLINEATI a /home/blast/.config/llama-swap/config.yaml su
-    # 192.168.1.29. local-model: 196608 dal 2026-11-23 (Strata, RX 7800 XT:
-    # --context 196608 --kv k8v4 --vram-reserve-mib 2048; 262144 fino al
-    # 2026-11-22, 229376 fino al 2026-11-23). moe-model e moe-amd-model
-    # (llama-server, Qwen4-35B-A3B MoE, il secondo solo RX 7800 XT):
-    # 262144 dal listing llama-swap (context_length / context_window 262144,
-    # n_ctx 262144). small-model (llama-server,
-    # RTX 3060 12GB): 65536 dal 2026-12-06 (prima 81920 e 98304 nello stesso
-    # giorno; Q5_K_M + mmproj-f16 + draft DFlash, --cache-type-k/v q8_0, -ngl all,
-    # --fit off; era 196608 con q4_0 dal 2026-11-23 al 2026-12-05). MISURATO 2026-11-20: 262144 NON
-    # carica (CUDA OOM nel warm-up di load), 245760 lascia 1148 MiB.
+    # locali, ALLINEATI a llama-swap su 192.168.1.29.
+    # fast-model (Ornith-1.5-9B uncensored i1 Q5_K_M, CUDA0 RTX 3060):
+    # 196608 ctx (q8_0 KV).
+    # moe-model e moe-amd-model (llama-server, Qwen4-35B-A3B MoE, il secondo
+    # solo RX 7800 XT): 262144 dal listing llama-swap (context_length /
+    # context_window 262144, n_ctx 262144).
     # synthetic: i
     # 13 modelli sono entry ESPLICITE in config
     # dal 2026-10-06 -> qui sotto i contesti REALI per-modello (misurati sui
@@ -465,10 +442,9 @@ CONTEXT_BY_PREFIX = (
     # di compattazione AVVIATA E INUTILE e 413 su un prompt che C'ENTRAVA
     # (est 148443 < 524288, _DYN_CTX vuoto al momento dell'incidente): la
     # tabella statica ora e' vera per-modello e non dipende dal daemon.
-    ("local-model", 196608),
+    ("fast-model", 196608),
     ("moe-model", 262144),
     ("moe-amd-model", 262144),
-    ("small-model", 65536),
     # 142 (cheap stack): STESSO modello sul 142, ma llama-server gira con
     # "--ctx-size 4096 --parallel 1" -> 4096 token reali per richiesta.
     # Va PRIMA del prefisso "embedding-model": _context_for fa due passate
@@ -588,7 +564,7 @@ EFFORTS_BY_MODEL = (
 
 DEFAULT_CONTEXT = 131072  # il piu' piccolo: clamp conservativo per l'ignoto
 
-PINNED_CONTEXT = {"small-model": 65536}
+PINNED_CONTEXT = {"fast-model": 196608}
 MIN_OUTPUT_TOKENS = 1024  # sotto questo una risposta reasoning non e' utile
 SAFETY_MARGIN = 1024      # margine per l'errore della stima
 # F-EVIT: ultima spiaggia prima del 413 - se il PROMPT da solo ci sta
@@ -694,24 +670,12 @@ COMPACTOR_MODELS = (
     # - puo' atterrare su un flagship costoso. "openrouter/free" (solo gratis)
     # resta nel pool via listing.
 )
-# Modelli che NON compattano con se stessi (richiesta utente 2026-11-02):
-# local-model/moe-model/moe-amd-model girano su llama-swap con UN SOLO slot di
-# concorrenza (la seconda richiesta prende subito 429 "concurrency_limit"),
-# quindi chiedergli di riassumere la propria storia mentre la richiesta vera
-# attende il turno significa mettersi in coda dietro se stessi -> TimeoutError,
-# 3 falli/10m, quarantena 15m e modello nascosto dalle UI (OpenWebUI/AiderDesk
-# "model not found"). La compattazione passa quindi a small-model: stesso
-# llama-swap ma processo/slot SEPARATO, quindi non aspetta lo slot di
-# local-model. Chiave = modello della richiesta, valore = compattatore che
-# esegue B/T/T2/E. moe-model e moe-amd-model sono modelli llama-swap locali
-# come local-model: anche loro delegano a small-model (slot separato) per non
-# mettersi in coda dietro se stessi.
-COMPACTOR_OVERRIDE = {
-    "local-model": "small-model",
-    "moe-model": "small-model",
-    "moe-amd-model": "small-model",
-}
-COMPACTOR_TIMEOUT_S = 45
+# Self-compaction for every model (user decision 2026-12-24):
+# COMPACTOR_OVERRIDE stays empty so moe-model, moe-amd-model and fast-model
+# summarize with themselves. Timeout raised to 300s because a large local
+# prompt can need a long prefill.
+COMPACTOR_OVERRIDE = {}  # self-compaction for every model (user decision 2026-12-24)
+COMPACTOR_TIMEOUT_S = 300
 # Timeout per un compattatore DELEGATO (COMPACTOR_OVERRIDE): il locale che
 # eredita il lavoro puo' dover essere CARICATO da llama-swap (cold start) e il
 # corpo da sintetizzare e' enorme (141k token: decine di secondi di prompt
@@ -730,7 +694,6 @@ COMPRESS_TARGET_RATIO = 0.55   # C: target = 55% del contesto (margine risposta)
 # letterale, quando _worker_pool resta dinamico; nel percorso normale non c'e'
 # scelta ne' ordine di tier: c'e' un solo modello, quello chiamato dal client.
 SUMMARIZER_PREFERRED = (
-    "small-model",
     "groq/openai/gpt-oss-20b",
     # gemini-3.5-flash-lite: gemini-2.5-flash-lite e' stato RITIRATO da
     # Google (404 "no longer available to new users", verificato il
@@ -807,7 +770,7 @@ def _model_tier(n):
     if ("free" in brand or brand == "ollama-cloud"
             or s == "openrouter/free"):
         return TIER_FREE
-    if s in ("small-model", "local-model", "moe-model", "moe-amd-model", "embedding-model"):
+    if s in ("moe-model", "moe-amd-model", "fast-model", "embedding-model"):
         return TIER_FREE
     low = s.lower()
     if any(p in low for p in CHEAP_PATTERNS):
@@ -979,7 +942,7 @@ def _worker_too_expensive(model):
     k3, ecc.'). Prezzo noto VINCE sul nome: un 'pro' gratis resta ammesso, un
     'flash' a $3/M e' escluso; nessun segnale di costo -> escluso."""
     s = str(model)
-    if s in ("small-model", "local-model", "moe-model", "moe-amd-model", "embedding-model"):
+    if s in ("moe-model", "moe-amd-model", "fast-model", "embedding-model"):
         return False                      # hardware locale: costo zero
     hint = _TIER_HINTS.get(s)
     if hint is not None and hint >= 0:    # prezzo del NOSTRO canale: autorevole
@@ -1923,11 +1886,11 @@ def _expand_wildcards(names):
 # Budget della SINTESI (chunk di T/T2/E). Non e' solo "quanto puo' essere
 # lungo il brief": su un modello con --reasoning attivo il ragionamento esce
 # dallo STESSO budget, e un chunk grande lo consuma tutto prima di scrivere
-# una riga di risposta. MISURATO 2026-11-20 su small-model: chunk da 48k token
+# una riga di risposta. MISURATO 2026-11-20 su modello locale 9B: chunk da 48k token
 # con max_tokens 1024 -> finish=length, 962 token di reasoning e brief
 # TRONCATO; chunk piu' grandi -> content VUOTO ("empty"), che vale uno strike
 # di quarantena e uccide la cascata (incidente: 471k token di prompt ->
-# "T:small-model:empty" -> 413). MISURATO: il brief reale di un chunk da 136k
+# "T:modello locale 9B:empty" -> 413). MISURATO: il brief reale di un chunk da 136k
 # token e' ~1025 token TOTALI (reasoning + testo) con finish=stop, ma su un
 # chunk LARGO (185k) il ragionamento da solo supera i 2048 e il content torna
 # VUOTO - misurato: con 2048 il primo chunk e' andato in "empty" e il retry a
@@ -1937,11 +1900,11 @@ def _expand_wildcards(names):
 MAP_OUTPUT_TOKENS = 4096
 BRIEF_RETRY_TOKENS = 8192
 MAP_CHUNK_INPUT_TOKENS = 90000  # + output < contesto dei piu' piccoli
-# (il locale small-model: 65536 dal 2026-12-06; cloud floor 131072)
+# (il locale modello locale 9B: 65536 dal 2026-12-06; cloud floor 131072)
 MAP_MAX_CHUNKS = 8
 # Timeout di UNA chiamata di riassunto. Con i chunk larghi di un compattatore
 # LOCALE (fino a COMPACTOR_INPUT_TOKENS) il prefill da solo costa: misurato
-# 2026-11-20 su small-model (RTX 3060, ~700-1178 tok/s su codice denso) -> un
+# 2026-11-20 su modello locale 9B (RTX 3060, ~700-1178 tok/s su codice denso) -> un
 # chunk da 163840 tok impiega ~230-290 s di prefill + sintesi: con i vecchi
 # 180 s andrebbe SEMPRE in timeout (strike di quarantena -> cascata senza
 # operaio).
@@ -1955,18 +1918,18 @@ MAP_ORIGIN = "context_map_reduce"
 # sui contesti cloud, non su una scheda da 12GB.
 #
 # MISURATO 2026-11-20 (llama-swap su 192.168.1.29, config.yaml aggiornato):
-#   small-model (RTX 3060 12GB, Ornith-1.5-9B Q4_K_M + mmproj Q8, KV q4_0,
+#   modello locale 9B (RTX 3060 12GB, Ornith-1.5-9B Q4_K_M + mmproj Q8, KV q4_0,
 #   --fit off): --ctx-size 262144 NON CARICA (CUDA OOM dentro
 #   server_context_impl::load_model -> il warm-up decodifica l'intero
 #   contesto), 245760 carica con 1148 MiB liberi. Dal 2026-11-23 al
 #   2026-12-05 il --ctx-size era 196608 su ENTRAMBI i locali; dal
-#   2026-12-06 small-model e' 65536 sul motore (prima 81920 e 98304 nello
+#   2026-12-06 modello locale 9B e' 65536 sul motore (prima 81920 e 98304 nello
 #   stesso giorno; Q5_K_M + mmproj-f16 + draft DFlash, KV q8_0) e il tetto
 #   qui sotto segue.
 #   Prefill: 1178 tok/s su codice denso -> 66k tok in ~55-100 s.
-#   local-model (RX 7800 XT 16GB, Strata, --vram-reserve-mib 2048): 262144
+#   modello locale (RX 7800 XT 16GB, Strata, --vram-reserve-mib 2048): 262144
 #   reggeva (15.0 GiB usati) ma dal 2026-11-23 e' sceso a 196608 e ci resta.
-# Conseguenza del valore sbagliato: small-model moriva a OGNI richiesta
+# Conseguenza del valore sbagliato: modello locale 9B moriva a OGNI richiesta
 # (84 crash CUDA in un giorno), la cascata restava senza operaio e finiva in
 # 413 "T2:no-gain" (incidente 2026-11-20 17:23, prompt 265182 tok).
 #
@@ -1984,25 +1947,18 @@ MAP_ORIGIN = "context_map_reduce"
 #     non serve piu'.
 #   - 163840 = 20 x 8192: il piu' largo che resta dentro UNA chiamata
 #     (MAP_TIMEOUT_S 420 s) con margine; il contesto del motore (196608,
-#     local-model) lascia ~33k token per output + template, e la richiesta
+#     modello locale) lascia ~33k token per output + template, e la richiesta
 #     FINALE (non il chunk) resta li'.
-#   - 2026-12-06, small-model: motore a 65536 -> tetto 49152 (12 x 4096):
+#   - 2026-12-06, modello locale 9B: motore a 65536 -> tetto 49152 (12 x 4096):
 #     un chunk pieno + sintesi (MAP_OUTPUT_TOKENS 4096, retry 8192) + template
 #     ci sta nei 16384 residui e il prefill resta nel budget. E' anche il
 #     nuovo tetto della MAP locale per questo modello.
 # Oltre: un chunk da 196k costa ~350 s di solo prefill e sfonda il budget di
 # livello (WORKER_TIME_BUDGET_S) al primo chunk -> riassunti parziali.
 COMPACTOR_INPUT_TOKENS = {
-    # 2026-12-06: small-model ha il contesto del motore a 65536 (KV q8_0):
-    # il tetto scende a 49152 (12 x 4096), cosi' un chunk pieno + sintesi
-    # (MAP_OUTPUT_TOKENS 4096, retry 8192) + template resta DENTRO la finestra
-    # con ~16k token di margine.
-    "small-model": 49152,
-    # local-model: motore a 196608, il tetto storico sta ancora dentro.
-    "local-model": 163840,
-    # moe-model/moe-amd-model: motore a 262144; si tiene lo stesso tetto
-    # conservativo di local-model (163840 = 20 x 8192) finche' non si misura
-    # il prefill reale.
+    # fast-model: Ornith i1 Q5_K_M sul 3060, motore a 196608 (KV q8_0).
+    "fast-model": 163840,
+    # moe-model/moe-amd-model: motore a 262144; tetto conservativo 163840.
     "moe-model": 163840,
     "moe-amd-model": 163840,
 }
@@ -2037,7 +1993,7 @@ T2_HEADER = (
 # 413: quando T/T2 non possono lavorare (operaio di compattazione giu'/in
 # quarantena/OOM o troppo lento per il budget) serve un livello che GUADAGNA
 # SEMPRE. Incidente 2026-11-20 17:23: coda 260578 tok, ultimo user 536,
-# small-model morto -> T skip, T2 "no-gain", 413. Taglia testa+coda (inizio e
+# modello locale 9B morto -> T skip, T2 "no-gain", 413. Taglia testa+coda (inizio e
 # fine sono la parte utile di un tool result) dei messaggi DOPO l'ultimo user
 # e, per ultimo, il MEZZO dell'ultimo user lasciando le ancore verbatim (li'
 # nessun altro livello deterministico arriva: T dipende dall'operaio).
@@ -2125,7 +2081,7 @@ PROSE_CHARS_PER_TOKEN = 4.6   # inglese col tokenizer llama (misurato)
 MIXED_CHARS_PER_TOKEN = 3.6
 CJK_CHARS_PER_TOKEN = 1.5     # peggior caso: ~1 token ogni 1.5 char
 # JSON/numeri: sopra EXTREME_DENSITY il ratio scende ancora. MISURATO
-# 2026-11-20 (llama-server, /tokenize, small-model) su ~50k numeri dentro
+# 2026-11-20 (llama-server, /tokenize, modello locale 9B) su ~50k numeri dentro
 # JSON denso: 2.04 char/token reali contro 2.41 stimati con il floor 2.8.
 EXTREME_DENSITY = 0.35
 EXTREME_CHARS_PER_TOKEN = 2.2
@@ -2167,7 +2123,7 @@ def _text_stats(text):
     Il ratio e' calcolato sui caratteri NON cifra: il pretokenizer di
     llama.cpp spezza i numeri (~1 token per cifra), quindi le cifre non
     vanno diluite nella densita' di simboli - vanno contate a parte.
-    MISURATO 2026-11-20 con /tokenize su small-model (Ornith-1.5-9b):
+    MISURATO 2026-11-20 con /tokenize su modello locale 9B (Ornith-1.5-9b):
       log con date e contatori  213200 char, 24% cifre -> 98800 tok (2.16)
       JSON con indici           358836 char, 14% cifre -> 176171 tok (2.04)
       codice Python             200000 char,  2% cifre ->  57316 tok (3.49)
@@ -2222,7 +2178,7 @@ def _tiktoken_corrected(texts):
 
     cl100k fonde i numeri (un "2026" e' un token, "123456" magari due),
     il pretokenizer di llama.cpp li spezza: misurato 2026-11-20 su
-    small-model, la differenza e' 0.5-0.55 token per cifra su log/JSON
+    modello locale 9B, la differenza e' 0.5-0.55 token per cifra su log/JSON
     numerici. 0.6 e' la stessa misura con un pelo di margine. Sui testi
     senza cifre (prosa, codice, base64) non cambia nulla.
     """
@@ -2791,7 +2747,7 @@ class ReasoningClamp(CustomLogger):
         3) mappa statica (minimo vero del gruppo). Cosi' syn:large:text
         usa davvero 512k e hf:openai/gpt-oss-120b resta a 131k senza 400."""
         # PINNED PRIMA DI TUTTO: per i modelli con contesto forzato
-        # (small-model), il listing puo' riportare un valore vecchio.
+        # (modello locale 9B), il listing puo' riportare un valore vecchio.
         pinned = PINNED_CONTEXT.get(model)
         if pinned:
             return pinned
@@ -3297,7 +3253,7 @@ class ReasoningClamp(CustomLogger):
 
         Percorso normale: e' il modello della richiesta stesso (richiesta
         utente 2026-10-28). Eccezione COMPACTOR_OVERRIDE: i modelli single-slot
-        di llama-swap (local-model, moe-model, moe-amd-model) delegano a un ALTRO
+        di llama-swap (modello locale, moe-model, moe-amd-model) delegano a un ALTRO
         modello locale, perche' compattare con se stessi su uno slot unico
         significa mettersi in coda
         dietro la richiesta e andare in TimeoutError (richiesta utente
@@ -3489,7 +3445,7 @@ class ReasoningClamp(CustomLogger):
         richiederebbe model="*" all'upstream (400/404 visto in produzione)."""
         # solo = modello/i della richiesta da usare in ESCLUSIVA (vedi
         # docstring). `only` e' di norma una STRINGA; e' una SEQUENZA ORDINATA
-        # per le catene di COMPACTOR_OVERRIDE (prima small-model
+        # per le catene di COMPACTOR_OVERRIDE (prima modello locale 9B
         # e, se offline, syn:small:text): in quel caso conta l'ORDINE dato, non
         # il tier - il primo che regge il corpo deve essere davvero il primo.
         if isinstance(only, (list, tuple)):
@@ -3596,7 +3552,7 @@ class ReasoningClamp(CustomLogger):
                           timeout, origin, deadline=None):
         """UNA sintesi dal worker, con UN retry a budget maggiore quando il
         modello spende tutto il budget nel ragionamento e restituisce content
-        vuoto (vedi MAP_OUTPUT_TOKENS: misurato su small-model il 2026-11-20).
+        vuoto (vedi MAP_OUTPUT_TOKENS: misurato su modello locale 9B il 2026-11-20).
         Un "empty" non retry-ato era uno strike di quarantena e uccideva la
         cascata. Ritorna (testo, errore): testo None = worker inutilizzabile.
 
@@ -3646,7 +3602,7 @@ class ReasoningClamp(CustomLogger):
                     # Il tempo e' finito per il LIVELLO (deadline), non per
                     # colpa del worker: non e' una sua failure -> niente
                     # strike di quarantena (altrimenti un prompt enorme
-                    # disabilita small-model per 15 minuti).
+                    # disabilita modello locale 9B per 15 minuti).
                     return None, f"level-budget:{type(e).__name__}"
                 return None, f"{type(e).__name__}: {str(e)[:120]}"
             s = (resp.choices[0].message.content or "").strip()
@@ -3673,7 +3629,7 @@ class ReasoningClamp(CustomLogger):
         (richiesta utente 2026-10-28: niente piu' pool dinamico di modelli
         altrui - un chunk viene riassunto dallo stesso modello che il client
         ha chiamato), salvo COMPACTOR_OVERRIDE per i single-slot di llama-swap
-        (local-model/moe-model/moe-amd-model -> small-model, richiesta utente
+        (modello locale/moe-model/moe-amd-model -> modello locale 9B, richiesta utente
         2026-11-02). Resta il budget di tempo WORKER_TIME_BUDGET_S: pool di
         UN elemento, quindi un solo tentativo per chunk; se fallisce si
         tengono i PARZIALI gia' prodotti (almeno un chunk riassunto =
@@ -3692,7 +3648,7 @@ class ReasoningClamp(CustomLogger):
         chunk_est = max(self._estimate_text_tokens(c) for c in chunks)
         # SOLO il modello della richiesta (richiesta utente 2026-10-28): i
         # livelli T/T2/E riassumono col modello che il client ha chiamato;
-        # per i single-slot di llama-swap vale COMPACTOR_OVERRIDE (small-model)
+        # per i single-slot di llama-swap vale COMPACTOR_OVERRIDE (modello locale 9B)
         pool = self._worker_pool(chunk_est, SUMMARIZER_PREFERRED,
                                  only=self._compactor_for(model))
         if not pool:
@@ -3842,7 +3798,7 @@ class ReasoningClamp(CustomLogger):
             brief, info = await self._summarize_chunks(chunks, TAIL_ORIGIN, model)
             if brief is None:
                 # Il motivo NON va perso: "no-gain" secco rende il 413
-                # indiagnosticabile (incidente 2026-11-20: l'operaio small-model
+                # indiagnosticabile (incidente 2026-11-20: l'operaio modello locale 9B
                 # rispondeva 500 "upstream command exited prematurely" per OOM e
                 # il 413 diceva solo "no-gain").
                 reasons.append(str(info))
@@ -3884,7 +3840,7 @@ class ReasoningClamp(CustomLogger):
         dell'ultimo user) e T2 (riassunto dei messaggi post-user) non possono
         lavorare - operaio di compattazione giu', in quarantena, in OOM o
         troppo lento per il budget del livello (incidente 2026-11-20 17:23:
-        coda 260578 tok, ultimo user 536, small-model morto -> T
+        coda 260578 tok, ultimo user 536, modello locale 9B morto -> T
         "tail-too-small", T2 "no-gain", 413 deterministico). Per questo, dopo
         i messaggi post-user, taglia anche il MEZZO dell'ultimo user
         conservando le ancore (ANCHOR_HEAD_CHARS / ANCHOR_TAIL_CHARS) verbatim.
@@ -3911,7 +3867,7 @@ class ReasoningClamp(CustomLogger):
         # ULTIMO il mezzo dell'ultimo user. Quello non lo tocca nessun altro
         # livello deterministico - T lo affida all'operaio, che puo' essere
         # morto/in quarantena/OOM o non finire nel budget (misurato 2026-11-20:
-        # 1.3 MB nell'ultimo user, small-model in timeout -> "T:level-budget"
+        # 1.3 MB nell'ultimo user, modello locale 9B in timeout -> "T:level-budget"
         # -> 413 con T2/T3 "no-post-user"). Le ANCORE (inizio e fine, dove sta
         # la richiesta corrente) restano verbatim.
         cand = []   # (char tagliabili, indice in msgs, pavimento da tenere)
@@ -4154,7 +4110,7 @@ class ReasoningClamp(CustomLogger):
             # restava a 90000: il "piu' largo possibile" non aveva effetto.
             # Con una CATENA di compattatori vale il tetto piu'
             # LARGO della catena: il chunk deve stare nel primo che risponde,
-            # e il locale (small-model) e' comunque il piu' stretto - se e'
+            # e il locale (modello locale 9B) e' comunque il piu' stretto - se e'
             # offline il chunk resta valido anche per syn:small:text.
             caps = [COMPACTOR_INPUT_TOKENS[n]
                     for n in self._compactor_chain(model)
@@ -4843,20 +4799,17 @@ class ReasoningClamp(CustomLogger):
         self._inline_file_parts(data, model)
         # --- policy fallback per-modello (override per-request) ---
         # Regola (richiesta utente 2026-11-24): le catene si fermano sui NOSTRI
-        # modelli; small-model NON e' piu' il fallback universale di tutti i
+        # modelli; modello locale 9B NON e' piu' il fallback universale di tutti i
         # modelli (regola del 2026-10-25, ancora valida per ogni ramo che non
-        # sia elencato qui). Oggi small-model e' il gradino LOCALE di
+        # sia elencato qui). Oggi modello locale 9B e' il gradino LOCALE di
         # syn:small:text/vision (SYN_SMALL_*_FALLBACKS). Le richieste DIRETTE
-        # di small-model restano senza fallback, perche' e' il ramo qui sotto
+        # di modello locale 9B restano senza fallback, perche' e' il ramo qui sotto
         # che le governa.
         if self._internal(data):
             # chiamata INTERNA della cascata (B/T/T2/E): stesso modello della
             # richiesta e NESSUN fallback - un hop su un altro modello
             # tradirebbe la regola "il clamp usa il modello della richiesta"
             # (richiesta utente 2026-10-28)
-            data["fallbacks"] = []
-        elif model == "small-model":
-            # modello autonomo, mai fallback (richiesta utente 2026-10-25)
             data["fallbacks"] = []
         elif model == "embedding-model":
             # richiesta utente 2026-11-25: ripiego sul 142 (STESSO modello
@@ -4866,12 +4819,11 @@ class ReasoningClamp(CustomLogger):
             # DIRETTE; la semantic cache Redis non passa di qui (chiamata
             # interna senza kwargs) e usa router_settings.fallbacks.
             data["fallbacks"] = ["embedding-model-cheap"]
-        elif model in ("local-model", "moe-model", "moe-amd-model"):
-            # nessun fallback (modello locale autonomo; richiesta utente
-            # 2026-10-25: small-model non e' piu' un gradino della catena)
+        elif model in ("moe-model", "moe-amd-model", "fast-model"):
+            # nessun fallback (modelli locali autonomi)
             data["fallbacks"] = []
         elif model == SYN_SMALL_TEXT:
-            # richiesta utente 2026-11-24: syn:small:TEXT parte da small-model
+            # richiesta utente 2026-11-24: syn:small:TEXT parte da modello locale 9B
             # (llama-swap sul PC, una richiesta alla volta: regge quando il
             # cloud e' a quota o in 429), poi il cloud GRATIS openrouter/free.
             # Dal 2026-10-14 syn:small:vision ha la stessa identica catena
@@ -4882,8 +4834,8 @@ class ReasoningClamp(CustomLogger):
         elif model == SYN_SMALL_VISION:
             # richiesta utente 2026-10-14: syn:small:VISION ha la STESSA catena
             # di syn:small:text (alias su SYN_SMALL_TEXT_FALLBACKS) - prima
-            # small-model (llama-swap), poi il cloud GRATIS openrouter/free.
-            # small-model dichiara supports_vision: true, quindi il gradino
+            # modello locale 9B (llama-swap), poi il cloud GRATIS openrouter/free.
+            # modello locale 9B dichiara supports_vision: true, quindi il gradino
             # locale serve anche l'input vision (nessun hop sprecato).
             # Ramo esatto PRIMA del ramo generico synthetic/*.
             data["fallbacks"] = list(SYN_SMALL_VISION_FALLBACKS)
@@ -4898,8 +4850,8 @@ class ReasoningClamp(CustomLogger):
             # catena embedding.
             data["fallbacks"] = list(SYN_EMBED_FALLBACKS)
         elif model.startswith("synthetic/"):
-            # NESSUN fallback (richiesta utente 2026-10-28: local-model
-            # rimosso da ogni catena synthetic/*, dopo small-model il
+            # NESSUN fallback (richiesta utente 2026-10-28: modello locale
+            # rimosso da ogni catena synthetic/*, dopo modello locale 9B il
             # 2026-10-25). I rami esatti qui sopra (syn:small:text,
             # syn:small:vision, embedding nomic) restano le uniche catene
             # synthetic/* esistenti.
@@ -4912,7 +4864,7 @@ class ReasoningClamp(CustomLogger):
             # CHAT su una richiesta /v1/images/generations o /v1/audio/speech
             # -> 400 garantito e cliente confuso da un secondo errore che non
             # spiega nulla. I modelli CHAT di llama-swap hanno nomi SENZA
-            # prefisso (local-model/small-model/embedding-model) e restano
+            # prefisso (modello locale/modello locale 9B/embedding-model) e restano
             # nelle catene qui sopra. Vedi LLAMA_SWAP_MEDIA_PREFIX.
             data["fallbacks"] = []
         elif model.startswith("cheap/"):
@@ -4922,7 +4874,7 @@ class ReasoningClamp(CustomLogger):
             # TUTTI gli altri (groq/*, gemini/*, openrouter/*,
             # openrouter/free, ollama-cloud/* e qualunque prefisso futuro):
             # NESSUN fallback (richiesta utente 2026-10-25: la catch-all
-            # "*": ["small-model"] e' stata rimossa).
+            # "*": ["modello locale 9B"] e' stata rimossa).
             data["fallbacks"] = []
         # --- reasoning_effort: header > body, NESSUN default nostro --------
         # Direttiva utente 2026-12-06 (supera quelle del 2026-12-04/11-14):
