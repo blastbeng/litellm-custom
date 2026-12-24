@@ -258,15 +258,22 @@ wildcards** that follow llama-swap's listing live — there is no per-model
 entry, so adding/removing/renaming a model in llama-swap makes it
 appear/disappear here without touching this config:
 
-| wildcard | upstream endpoint | native ids (listing 2026-10-16) |
+| wildcard / route | upstream endpoint | native ids (qwen-moe stack, 2026-12-24) |
 |---|---|---|
-| `llama-swap/img-*` | `POST /v1/images/generations` | `img-edit-qwen`, `img-flux-dev`, `img-flux-schnell`, `img-qwen-image`, `img-sdxl-light`, `img-zimage-turbo` |
-| `llama-swap/vid-*` | `POST /v1/images/generations` | `vid-ltx25`, `vid-wan22-14b`, `vid-wan22-5b` |
-| `llama-swap/tts-*` | `POST /v1/audio/speech` | `tts-chatterbox`, `tts-kokoro`, `tts-pocket`, `tts-qwen3`, `tts-supertonic`, `tts-voxcpm2`, `tts-voxtral` |
-| `llama-swap/music-*` | `POST /v1/audio/speech` | `music-ace-step`, `music-minimax3`, `music-stable-audio` |
+| `llama-swap/img-*` | `POST /v1/images/generations` | `img-edit-qwen21` |
+| `llama-swap/vid-*` | `POST /v1/images/generations` | `vid-latentsync` |
+| `llama-swap/tts-*` | `POST /v1/audio/speech` | `tts-voxcpm2` |
+| `llama-swap/music-*` | `POST /v1/audio/speech` | `music-minimax3`, `music-stable-audio`, `music-stable-sfx`, `music-ace-step` |
 
-Public name `llama-swap/img-flux-dev`; the upstream receives the **native**
-id `img-flux-dev` (`PatternMatchRouter` capture → `openai/img-flux-dev`, then
+**qwen-moe-stack caveat:** the current stack also serves unprefixed image ids
+`flux-schnell`, `flux-schnell-amd`, `qwen-image`, `krea2` and the ComfyUI video
+proxy `comfyui_auto`; those do **not** match the `img-*` / `vid-*` wildcards.
+OpenWebUI's image/video connections point directly at llama-swap
+(`scripts/openwebui-media-config.py`), not through litellm. If they must be
+exposed via litellm, add explicit model entries or prefixed ids.
+
+Public name `llama-swap/img-edit-qwen21`; the upstream receives the **native**
+id `img-edit-qwen21` (`PatternMatchRouter` capture → `openai/img-edit-qwen21`, then
 the `openai` provider strips its own prefix). Same `llama-gate` as the chat
 models: PC off → 503 in ~2s, huge model loading → up to 30 min.
 
@@ -287,7 +294,7 @@ models: PC off → 503 in ~2s, huge model loading → up to 30 min.
   use for listings/UIs/cost tracking; the **endpoint is chosen by the route
   the client calls**, not by `mode`.
 - Voices are per model: `GET /v1/audio/voices?model=<id>` on llama-swap
-  (e.g. `tts-kokoro` → `["if_sara","im_nicola"]`).
+  (e.g. `tts-voxcpm2` → voices from llama-swap `/v1/audio/voices`).
 
 ## Fallback policy
 
