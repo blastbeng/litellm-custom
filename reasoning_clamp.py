@@ -3572,8 +3572,16 @@ class ReasoningClamp(CustomLogger):
         # campo di llama.cpp, i provider cloud lo rifiuterebbero.
         extra = {}
         if worker in COMPACTOR_INPUT_TOKENS:
-            extra["extra_body"] = {"chat_template_kwargs":
-                                   {"enable_thinking": False}}
+            if worker in ("moe-model", "moe-amd-model"):
+                # llama-server for these models runs with --reasoning-effort
+                # xhigh: enable_thinking=false would 500 the chat template.
+                # Ask for low effort instead of disabling thinking.
+                extra["reasoning_effort"] = "low"
+            else:
+                # fast-model and the other local workers accept this and it
+                # keeps the summary budget free of reasoning tokens.
+                extra["extra_body"] = {"chat_template_kwargs":
+                                       {"enable_thinking": False}}
         last = None
         for mt in (max_tokens, max(max_tokens, BRIEF_RETRY_TOKENS)):
             t0 = time.monotonic()
