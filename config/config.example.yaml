@@ -42,7 +42,7 @@ model_list:
   # partiva a ~299.638 tok stimati su contesto 196608 mentre AiderDesk compatta
   # a 160k, bruciando ~250k token di contesto del client per niente.
 
-  # --- Modelli locali (PC 192.168.1.29, llama-swap) ---
+  # --- Modelli locali (local AI PC, llama-swap) ---
   # Qwen4-35B-A3B MoE (abliterated) esposto da llama-swap come "moe-model":
   # 262144 di contesto, vision (text+image->text), reasoning low/high/xhigh.
   # Default reasoning_effort = xhigh in reasoning_clamp.py (anche se header/
@@ -91,7 +91,7 @@ model_list:
       max_output_tokens: 131072
       max_tokens: 131072
 
-  # --- fast-model (PC 192.168.1.29, llama-swap): modello autonomo ---
+  # --- fast-model (local AI PC, llama-swap): modello autonomo ---
   # Ornith-1.5-9B uncensored i1 IQ4_XS + mmproj f16, CUDA0 (RTX 3060) only,
   # 196608 di contesto, vision (text+image->text), tools, reasoning.
   # Stessa gate degli altri modelli locali; nessun fallback.
@@ -110,7 +110,7 @@ model_list:
       max_output_tokens: 65536
       max_tokens: 65536
 
-  # --- Modello embedding locale (PC 192.168.1.29, llama-swap) ---
+  # --- Modello embedding locale (local AI PC, llama-swap) ---
   # Invocabile direttamente; e' il FALLBACK di
   # synthetic/hf:nomic-ai/nomic-embed-text-v1.5 (richiesta utente 2026-10-04,
   # vedi reasoning_clamp): il modello embedding e' servito dall'endpoint
@@ -167,7 +167,7 @@ model_list:
       id: cheap-embedding-backend
       max_input_tokens: 4096
 
-  # --- Modelli MEDIA di llama-swap (PC 192.168.1.29): img/vid/tts/music ---
+  # --- Modelli MEDIA di llama-swap (local AI PC): img/vid/tts/music ---
   # (richiesta utente 2026-10-16) llama-swap espone TUTTI i suoi modelli su
   # GET /v1/models e la sua config cambia spesso: i media NON hanno entry
   # esplicite qui, sono QUATTRO WILDCARD PARZIALI che seguono il listing DAL
@@ -650,7 +650,7 @@ model_list:
   # --- Modelli Ollama Cloud (ollama.com): importati in automatico ---
   # Nome pubblico "ollama-cloud/<model>": il prefisso "-cloud" marca che sono
   # i modelli di ollama.com (cloud), NON locali. L'Ollama locale (Windows/
-  # blastpc) non esiste piu' in questo stack dal 2026-11-25: nessun endpoint,
+  # AI PC) non esiste piu' in questo stack dal 2026-11-25: nessun endpoint,
   # nessuna wildcard, nessun gate.
   - model_name: ollama-cloud/*
     litellm_params:
@@ -674,7 +674,7 @@ model_list:
   # inference4free e' stato spento sul rpi5 e litellm non lo usa piu'.
   # Il blocco storico resta come riferimento per un ripristino: togliere il
   # commento qui e riattivare inference4free-gw.
-  # --- inference4free (upstream deepseek4free, 192.168.1.13:18010) -------
+  # --- inference4free (legacy upstream, host:18010) -------
   # TUTTI i modelli, dinamici. Endpoint OpenAI-compatible senza auth
   # (progetto in sviluppo, instabile): via inference4free-gw con ID_PREFIX
   # "inference4free/" e cache last-good del
@@ -842,7 +842,7 @@ litellm_settings:
 
 router_settings:
   # Ripiego dell'embedding della SEMANTIC CACHE (richiesta utente 2026-11-25):
-  # 192.168.1.29/llama-swap/embedding-model -> 142/llama-swap/embedding-model.
+  # AI PC/llama-swap/embedding-model -> cheap-stack/llama-swap/embedding-model.
   # Serve col PC spento: senza, ogni richiesta farebbe cache miss silenzioso
   # (fail-open: risposta regolare, ma senza hit e senza scritture). Stesso
   # modello e stessa dimensionalita' (1024-dim) -> vettori confrontabili

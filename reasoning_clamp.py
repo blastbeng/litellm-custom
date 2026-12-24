@@ -365,7 +365,7 @@ def _upstream_notice(text):
 
 # synthetic/syn:small:text (richiesta utente 2026-11-24): il primo gradino e'
 # fast-model su llama-swap, poi il cloud GRATIS.
-#   1) fast-model (llama-swap sul PC 192.168.1.29, via llama-gate -> 503 in
+#   1) fast-model (llama-swap sul PC locale, via llama-gate -> 503 in
 #      ~2s col PC spento; una richiesta alla volta, quindi regge quando il
 #      cloud e' a quota/429. Contesto reale 196608)
 #   2) openrouter/free (cloud, GRATIS: meta-router che sceglie da solo il
@@ -408,7 +408,7 @@ SYN_EMBED = "synthetic/hf:nomic-ai/nomic-embed-text-v1.5"
 SYN_EMBED_FALLBACKS = ["embedding-model"]
 
 # Modelli MEDIA di llama-swap (richiesta utente 2026-10-16): image gen, video
-# gen, TTS e musica del PC 192.168.1.29, esposti dalle QUATTRO wildcard
+# gen, TTS e musica del PC locale, esposti dalle QUATTRO wildcard
 # parziali "llama-swap/img-*", "llama-swap/vid-*", "llama-swap/tts-*" e
 # "llama-swap/music-*" di config.yaml (il listing di llama-swap cambia
 # spesso: le wildcard lo seguono DAL VIVO via check_provider_endpoint, quindi
@@ -428,7 +428,7 @@ LLAMA_SWAP_MEDIA_PREFIX = "llama-swap/"
 # limite lo impone l'upstream. Valori ALLINEATI a config(.example).yaml:
 # un contesto cambiato li' va cambiato anche qui.
 CONTEXT_BY_PREFIX = (
-    # locali, ALLINEATI a llama-swap su 192.168.1.29.
+    # locali, ALLINEATI a llama-swap sul PC locale.
     # fast-model (Ornith-1.5-9B uncensored i1 IQ4_XS, CUDA0 RTX 3060):
     # 196608 ctx (q8_0 KV).
     # moe-model e moe-amd-model (llama-server, Qwen4-35B-A3B MoE, il secondo
@@ -986,7 +986,7 @@ _WILDCARD_CACHE = {}           # "groq/*" -> (monotonic, [nomi concreti])
 # list DINAMICALLY. that interrogation must be DINAMIC".
 # Fino ad oggi NO: il pool leggeva solo llm_router.model_list (+ i listing
 # dei gateway per espandere i wildcard). ORA il listing del PROXY STESSO
-# (/v1/models, la stessa fonte interrogata da fuori su 192.168.1.13:4000)
+# (/v1/models, la stessa fonte interrogata da fuori su un host legacy:4000)
 # viene interrogato e usato per: (a) l'universo dei modelli del pool di
 # operari, (b) i contesti REALI (max_input_tokens/max_output_tokens) al
 # posto delle stime statiche. DINAMICO: un thread daemon di fondo rilegge
@@ -1917,7 +1917,7 @@ MAP_ORIGIN = "context_map_reduce"
 # quello che il motore riesce a TENERE: un chunk da 90k token e' dimensionato
 # sui contesti cloud, non su una scheda da 12GB.
 #
-# MISURATO 2026-11-20 (llama-swap su 192.168.1.29, config.yaml aggiornato):
+# MISURATO 2026-11-20 (llama-swap sul PC locale, config.yaml aggiornato):
 #   modello locale 9B (RTX 3060 12GB, Ornith-1.5-9B Q4_K_M + mmproj Q8, KV q4_0,
 #   --fit off): --ctx-size 262144 NON CARICA (CUDA OOM dentro
 #   server_context_impl::load_model -> il warm-up decodifica l'intero

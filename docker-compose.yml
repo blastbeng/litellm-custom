@@ -472,7 +472,7 @@ services:
   #     MODELS_CACHE_FILE: /cache/models.json
   #   extra_hosts:
   #     - "host.docker.internal:host-gateway"
-  #     - "deepseek4free:192.168.1.13"
+  #     - "deepseek4free:<LEGACY_HOST_IP>"
   #   volumes:
   #     - ./provider-gw/gw.py:/app/gw.py:ro
   #     - ./provider-gw/cache:/cache
@@ -491,7 +491,7 @@ services:
   #     retries: 3
   #     start_period: 120s
 
-  # Gate TCP verso llama-swap (blastpc) - vedi llama-gate/gate.py:
+  # Gate TCP verso llama-swap (AI PC) - vedi llama-gate/gate.py:
   # PC spento -> 503 in ~2s (health-connect), PC acceso -> tubo trasparente
   # cosi' litellm puo' avere un timeout LUNGO (modelli enormi: 10-20 min)
   # senza restare appeso quando il PC e' spento.
@@ -512,8 +512,9 @@ services:
     command: ["python", "/app/gate.py"]
     environment:
       GATE_TLS: "auto"
+      GATE_UP_HOST: "ai-pc"
     extra_hosts:
-      - "blastpc:192.168.1.29"
+      - "ai-pc:${AI_PC_HOST:?set AI_PC_HOST in .env}"
     volumes:
       - ./llama-gate/gate.py:/app/gate.py:ro
     restart: no
@@ -536,7 +537,7 @@ services:
       start_period: 30s
 
   # Seconda gate TCP (stesso gate.py, env-driven) verso il "cheap stack" sul
-  # Orange Pi Zero 3W 192.168.1.142: llama-swap su :10001 (dal 2026-12-18 non
+  # Orange Pi Zero 3W (cheap stack host): llama-swap su :10001 (dal 2026-12-18 non
   # c'e' piu' llm-router; llama-swap espone direttamente solo i due id
   # auto + embedding-model, che sono gli unici nomi pubblici di litellm:
   # cheap/auto e embedding-model-cheap).
@@ -546,14 +547,14 @@ services:
   # gate gemella -> host irraggiungibile = 503 in ~2s, host acceso = tubo
   # trasparente (HTTP e SSE) con il timeout lungo di litellm.
   # GATE_TLS=0: llama-swap parla HTTP in chiaro.
-  # GATE_LABEL: il 503 nomina QUESTO host (con due gate "blastpc" mentirebbe).
+  # GATE_LABEL: il 503 nomina QUESTO host (con due gate "ai-pc" mentirebbe).
   llama-gate-cheap:
     container_name: llama-gate-cheap
     mem_limit: 256m
     image: python:3.13-slim
     command: ["python", "/app/gate.py"]
     environment:
-      GATE_UP_HOST: "192.168.1.142"
+      GATE_UP_HOST: "${OPENWEBUI_HOST:?set OPENWEBUI_HOST in .env}"
       GATE_UP_PORT: "10001"
       GATE_TLS: "0"
       GATE_LABEL: "orange-pi-142 (cheap-llm-stack)"

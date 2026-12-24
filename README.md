@@ -9,7 +9,7 @@ QwenCloud Token Plan), with **dynamic**
 wildcard model listing, fallback policy and `reasoning_effort` handling.
 
 ```
-                     ┌────────────────────────── host (blast) ──────────────────────────┐
+                     ┌────────────────────────── host (AI PC) ──────────────────────────┐
  client (AiderDesk   │                                                                  │
  / curl / any        │   ┌──────────────────────────────┐                               │
  OpenAI SDK) ────────┼──►│  litellm  :4000              │──────────────► internet       │
@@ -18,7 +18,7 @@ wildcard model listing, fallback policy and `reasoning_effort` handling.
                      │   └──┬───┬───┬───────────────────┘               generativelanguage,│
                      │      │   │   │                                   api.synthetic.new,│
                      │      │   │   │                                   token-plan…,     │
-                     │      │   │   ├────────────► llama-gate ──► blastpc:11435          │
+                     │      │   │   ├────────────► llama-gate ──► ai-pc:11435          │
                      │      │   │   │      (TCP gate, http|https auto, PC off → 503)      │
                      │      │   │   └────────────► llama-gate-cheap ──► 127.0.0.1       │
                      │      │   │        (TCP gate, plain HTTP, :10001 llama-swap →      │
@@ -508,7 +508,7 @@ prompt with the **real tokenizer** and answers **400** —
 `prompt (N tokens) + max tokens (M) exceeds the context (C); requests are
 never truncated` — and litellm wraps that 400 as `BadRequestError`. Strata can
 shorten `max_tokens` to the room left **itself** (exact, no estimation):
-add `"fit_max_tokens": true` to `strata-<model>.json` on `blastpc` (or the
+add `"fit_max_tokens": true` to `strata-<model>.json` on the AI PC (or the
 About tab → Model settings in its web page; a prompt that leaves no room at
 all is still refused). With
 `enable_pre_call_checks: false` litellm performs **no** context check at all,
@@ -973,12 +973,16 @@ sudo systemctl restart docker-compose@litellm
 - **llmtrim non e' piu' richiesto** (disattivato il 2026-11-14): il suo CA
   bundle resta montato SOLO nei gateway (`GW_CA`, che `gw.py` richiede
   all'avvio) e non e' piu' usato da litellm;
-- llama-swap on `blastpc` (127.0.0.1, port 11435, **plain HTTP** since
+- llama-swap on the AI PC (127.0.0.1, port 11435, **plain HTTP** since
   2026-10-02 — `llama-gate` runs with `GATE_TLS=auto`, so it also works if
   llama-swap goes back to `https` self-signed: it terminates the TLS itself;
   litellm always talks plain HTTP to the gate);
-- a `.env` in this directory with `POSTGRES_PASSWORD` (gitignored, created
-  once: `printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 24)" > .env`).
+- a `.env` in this directory (gitignored) with `POSTGRES_PASSWORD`,
+  `UI_USERNAME`, `UI_PASSWORD`, and the LAN addresses used by the gates:
+  `AI_PC_HOST` (llama-swap host) and `OPENWEBUI_HOST` (cheap-stack host).
+  Create the password once with
+  `printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 24)" > .env` and fill
+  the rest by hand.
   `docker compose up` fails loudly if it is missing.
 
 ### PostgreSQL (`litellm-db`)

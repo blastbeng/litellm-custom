@@ -1,8 +1,8 @@
 """Gate TCP verso un upstream HTTP (llama-swap).
 
-Nata per llama-swap su blastpc (192.168.1.29:11435); lo stesso script serve
+Nata per llama-swap su un host AI configurato; lo stesso script serve
 ogni upstream grazie alle env (GATE_UP_HOST/GATE_UP_PORT/GATE_TLS/GATE_LABEL):
-- llama-swap blastpc        -> llama-gate       (11435)
+- llama-swap ai-pc          -> llama-gate       (11435)
 - llama-swap Orange Pi 142  -> llama-gate-cheap (10001)
 Una gate e' un tubo 1:1 con UN upstream: due host = due container dello
 stesso script (non esiste un gate multi-upstream).
@@ -44,16 +44,16 @@ import ssl
 import threading
 import time
 
-UP_HOST = os.environ.get("GATE_UP_HOST", "192.168.1.29")
+UP_HOST = os.environ.get("GATE_UP_HOST", "127.0.0.1")
 UP_PORT = int(os.environ.get("GATE_UP_PORT", "11435"))
 HEALTH_TIMEOUT = float(os.environ.get("GATE_HEALTH_TIMEOUT", "2"))
 LISTEN_PORT = int(os.environ.get("GATE_PORT", "80"))
 # Nome dell'host nel messaggio del 503 (diagnostica: il client deve capire
-# QUALE upstream e' spento, con due gate in casa "blastpc" sarebbe bugiardo).
-LABEL = os.environ.get("GATE_LABEL", "blastpc")
+# QUALE upstream e' spento, con due gate etichettate allo stesso modo sarebbe bugiardo).
+LABEL = os.environ.get("GATE_LABEL", "llama-swap")
 
 # LISTING /v1/models a PC SPENTO: un 503 fa loggare a litellm un WARNING per
-# OGNI espansione wildcard ("Error getting valid models: ... blastpc
+# OGNI espansione wildcard ("Error getting valid models: ... <label>
 # offline"), ripetuto a ogni /v1/models dei client -> spam. Il listing NON e'
 # inferenza: un catalogo vuoto e' la risposta corretta ("nessun modello
 # disponibile"), mentre chat/immagini/audio restano 503. Le connessioni
