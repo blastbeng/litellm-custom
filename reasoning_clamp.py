@@ -429,7 +429,7 @@ LLAMA_SWAP_MEDIA_PREFIX = "llama-swap/"
 # un contesto cambiato li' va cambiato anche qui.
 CONTEXT_BY_PREFIX = (
     # locali, ALLINEATI a llama-swap su 192.168.1.29.
-    # fast-model (Ornith-1.5-9B uncensored i1 Q5_K_M, CUDA0 RTX 3060):
+    # fast-model (Ornith-1.5-9B uncensored i1 IQ4_XS, CUDA0 RTX 3060):
     # 196608 ctx (q8_0 KV).
     # moe-model e moe-amd-model (llama-server, Qwen4-35B-A3B MoE, il secondo
     # solo RX 7800 XT): 262144 dal listing llama-swap (context_length /
@@ -1956,7 +1956,7 @@ MAP_ORIGIN = "context_map_reduce"
 # Oltre: un chunk da 196k costa ~350 s di solo prefill e sfonda il budget di
 # livello (WORKER_TIME_BUDGET_S) al primo chunk -> riassunti parziali.
 COMPACTOR_INPUT_TOKENS = {
-    # fast-model: Ornith i1 Q5_K_M sul 3060, motore a 196608 (KV q8_0).
+    # fast-model: Ornith i1 IQ4_XS sul 3060, motore a 196608 (KV q8_0).
     "fast-model": 163840,
     # moe-model/moe-amd-model: motore a 262144; tetto conservativo 163840.
     "moe-model": 163840,

@@ -292,7 +292,7 @@ models: PC off → 503 in ~2s, huge model loading → up to 30 min.
 ## Fallback policy
 
 No local model is the universal fallback (user request 2026-10-25).
-`fast-model` (Ornith 1.5 9B uncensored i1 Q5_K_M, CUDA0 on the RTX 3060,
+`fast-model` (Ornith 1.5 9B uncensored i1 IQ4_XS, CUDA0 on the RTX 3060,
 196608 context, vision + tools, standalone) is the **local step** of two
 chains only: `synthetic/syn:small:text` and `synthetic/syn:small:vision`
 (identical chains). When a chain is exhausted, the upstream error reaches
@@ -559,7 +559,7 @@ the clamp is useless — there is no room left for the answer — and the
 Contexts live in `CONTEXT_BY_PREFIX` in `reasoning_clamp.py` and **must stay
 aligned with `model_info.max_input_tokens` in `config.yaml` and with the
 `--ctx-size` actually passed to the engine** — `fast-model` is **196608**
-(Ornith 1.5 9B uncensored i1 Q5_K_M, mmproj-f16, q8_0 KV on the RTX 3060)
+(Ornith 1.5 9B uncensored i1 IQ4_XS, mmproj-f16, q8_0 KV on the RTX 3060)
 and `moe-model` / `moe-amd-model` (llama-server, Qwen4-35B-A3B MoE) are **262144**.
 The old 163840 was a stale local cap: the clamp was budgeting 98k tokens less
 than the engine really had. **synthetic is
@@ -1047,7 +1047,7 @@ without restarting anything. `trust/` contains **only** the public bundle —
 
 The context reported by `llama-server` is **`--ctx-size / -np`**: `-np 1`, so
 `fast-model` exposes the whole **196608** (Ornith-1.5-9B uncensored i1
-Q5_K_M, mmproj-f16, q8_0 KV, CUDA0 on the RTX 3060). `moe-model` and
+IQ4_XS, mmproj-f16, q8_0 KV, CUDA0 on the RTX 3060). `moe-model` and
 `moe-amd-model` (Qwen4-35B-A3B MoE, llama-server; the latter pinned to the
 RX 7800 XT only) expose **262144**, support `reasoning_effort`
 `low`/`high`/`xhigh` and default to `xhigh` in `reasoning_clamp.py`. The upstream rejects oversized requests with its

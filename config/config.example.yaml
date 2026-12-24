@@ -92,7 +92,7 @@ model_list:
       max_tokens: 131072
 
   # --- fast-model (PC 192.168.1.29, llama-swap): modello autonomo ---
-  # Ornith-1.5-9B uncensored i1 Q5_K_M + mmproj f16, CUDA0 (RTX 3060) only,
+  # Ornith-1.5-9B uncensored i1 IQ4_XS + mmproj f16, CUDA0 (RTX 3060) only,
   # 196608 di contesto, vision (text+image->text), tools, reasoning.
   # Stessa gate degli altri modelli locali; nessun fallback.
   - model_name: fast-model
