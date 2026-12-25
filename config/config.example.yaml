@@ -110,6 +110,28 @@ model_list:
       max_output_tokens: 65536
       max_tokens: 65536
 
+  # --- turbo-model (local AI PC, llama-swap): Qwen3.5-4B Heretic ---
+  # Qwen3.5-4B Heretic (coder3101 abliteration, Q4_K_M imatrix) + mmproj Q8_0,
+  # CUDA0 (RTX 3060) only, 65536 di contesto, vision (text+image->text), tools,
+  # reasoning OFF (non-thinking, latenza realtime). Stessa gate degli altri
+  # modelli locali; nessun fallback (modello autonomo).
+  - model_name: turbo-model
+    litellm_params:
+      model: openai/turbo-model
+      api_base: http://llama-gate/v1
+      api_key: dummy
+      timeout: 1800
+    model_info:
+      supports_vision: true
+      allowed_fails_policy: *backend_cooldown
+      cooldown_time: 45
+      id: local-turbo-backend
+      # Contesto lato engine: 65536 (llama-swap --ctx-size 65536). Allineato a
+      # CONTEXT_BY_PREFIX e PINNED_CONTEXT in reasoning_clamp.py.
+      max_input_tokens: 65536
+      max_output_tokens: 32768
+      max_tokens: 32768
+
   # --- Modello embedding locale (local AI PC, llama-swap) ---
   # Invocabile direttamente; e' il FALLBACK di
   # synthetic/hf:nomic-ai/nomic-embed-text-v1.5 (richiesta utente 2026-10-04,
@@ -118,7 +140,7 @@ model_list:
   # non disponibile la richiesta cade qui (llama-swap: Qwen3-Embedding-0.6b
   # su CPU, 4096 token per richiesta: --ctx-size 4096 e, dal 2026-11-25, anche
   # -np 2 tolto -> UNO slot, come sul 142). Stessa gate di
-  # moe-model/fast-model: PC spento = 503 in ~2s (connect timeout), host che
+  # moe-model/fast-model/turbo-model: PC spento = 503 in ~2s (connect timeout), host che
   # rifiuta la porta = 503 in ~0.4s.
   - model_name: embedding-model
     litellm_params:
@@ -191,7 +213,7 @@ model_list:
   # e manda a llama-swap l'id NATIVO "img-flux-dev" (llama-swap vuole il suo
   # id, non il nome pubblico). Il nome PUBBLICO resta "llama-swap/img-flux-dev".
   # NON e' la wildcard generica "llama-swap/*": quella catturerebbe anche
-  # moe-model/moe-amd-model/fast-model/embedding-model, che qui sopra hanno gia' le loro
+  # moe-model/moe-amd-model/fast-model/turbo-model/embedding-model, che qui sopra hanno gia' le loro
   # entry esplicite con contesti reali.
   # mode: la ROTTA della richiesta sceglie l'endpoint (/v1/images/generations
   # o /v1/audio/speech), NON il mode; mode serve al listing, alle UI e alla
@@ -812,7 +834,7 @@ litellm_settings:
   # - synthetic/hf:nomic-ai/nomic-embed-text-v1.5 -> embedding-model
   #   (embeddings: quando synthetic non e' disponibile la richiesta cade sul
   #   modello embedding di llama-swap; vedi reasoning_clamp)
-  # - moe-model, moe-amd-model, fast-model -> NESSUN fallback (modelli autonomi)
+  # - moe-model, moe-amd-model, fast-model, turbo-model -> NESSUN fallback (modelli autonomi)
   # - embedding-model -> embedding-model-cheap (richiesta utente 2026-11-25:
   #   stesso modello Qwen3-Embedding-0.6B sul 142, cosi' la cache semantica
   #   continua a embeddare col PC spento. E' l'UNICA catena embedding: un

@@ -58,7 +58,8 @@ self.fallbacks)):
   al client.
   REGOLA (richiesta utente 2026-11-24): fast-model e' il gradino LOCALE di
   syn:small:text/vision (SYN_SMALL_*_FALLBACKS). Le richieste DIRETTE a
-  moe-model, moe-amd-model e fast-model restano senza fallback (fallbacks=[]).
+  moe-model, moe-amd-model, fast-model e turbo-model restano senza fallback
+  (fallbacks=[]).
 
   REGOLA (richiesta utente 2026-10-28): le chiamate INTERNE della cascata
   (B/T/T2/E, riconosciute dal metadata interno) girano con fallbacks=[] -
@@ -83,6 +84,7 @@ self.fallbacks)):
 - moe-model         -> [] (modello locale autonomo, nessun fallback)
 - moe-amd-model     -> [] (modello locale autonomo su GPU AMD, nessun fallback)
 - fast-model        -> [] (modello locale autonomo, nessun fallback)
+- turbo-model       -> [] (modello locale autonomo, nessun fallback)
 - embedding-model   -> ["embedding-model-cheap"] (richiesta utente 2026-11-25:
   stesso modello Qwen3-Embedding-0.6B servito dal 142, cosi' anche le
   richieste embedding DIRETTE al 29 continuano quando il PC e' spento).
@@ -443,6 +445,9 @@ CONTEXT_BY_PREFIX = (
     # (est 148443 < 524288, _DYN_CTX vuoto al momento dell'incidente): la
     # tabella statica ora e' vera per-modello e non dipende dal daemon.
     ("fast-model", 196608),
+    # turbo-model (Qwen3.5-4B Heretic Q4_K_M imatrix, CUDA0 RTX 3060):
+    # 65536 ctx (--ctx-size 65536, q8_0 KV, reasoning off).
+    ("turbo-model", 65536),
     ("moe-model", 262144),
     ("moe-amd-model", 262144),
     # 142 (cheap stack): STESSO modello sul 142, ma llama-server gira con
@@ -542,6 +547,9 @@ EFFORTS_BY_MODEL = (
     # (medium/max non supportati).
     ("moe-model", ("low", "high", "xhigh")),
     ("moe-amd-model", ("low", "high", "xhigh")),
+    # turbo-model: llama-server gira con --reasoning off (non-thinking):
+    # lista VUOTA = reasoning_effort sempre rimosso (come l'embedding).
+    ("turbo-model", ()),
     # NVIDIA Nemotron: non compare nel listing chat -> SCONOSCIUTO; il ramo
     # synthetic/ non inietta allora nulla (vale il default del modello).
     # Gemini (OpenAI-compat): verificato 2026-12-06 su gemini-2.5-flash,
@@ -564,7 +572,7 @@ EFFORTS_BY_MODEL = (
 
 DEFAULT_CONTEXT = 131072  # il piu' piccolo: clamp conservativo per l'ignoto
 
-PINNED_CONTEXT = {"fast-model": 196608}
+PINNED_CONTEXT = {"fast-model": 196608, "turbo-model": 65536}
 MIN_OUTPUT_TOKENS = 1024  # sotto questo una risposta reasoning non e' utile
 SAFETY_MARGIN = 1024      # margine per l'errore della stima
 # F-EVIT: ultima spiaggia prima del 413 - se il PROMPT da solo ci sta
@@ -671,7 +679,7 @@ COMPACTOR_MODELS = (
     # resta nel pool via listing.
 )
 # Self-compaction for every model (user decision 2026-12-24):
-# COMPACTOR_OVERRIDE stays empty so moe-model, moe-amd-model and fast-model
+# COMPACTOR_OVERRIDE stays empty so moe-model, moe-amd-model, fast-model and turbo-model
 # summarize with themselves. Timeout raised to 300s because a large local
 # prompt can need a long prefill.
 COMPACTOR_OVERRIDE = {}  # self-compaction for every model (user decision 2026-12-24)
@@ -770,7 +778,7 @@ def _model_tier(n):
     if ("free" in brand or brand == "ollama-cloud"
             or s == "openrouter/free"):
         return TIER_FREE
-    if s in ("moe-model", "moe-amd-model", "fast-model", "embedding-model"):
+    if s in ("moe-model", "moe-amd-model", "fast-model", "turbo-model", "embedding-model"):
         return TIER_FREE
     low = s.lower()
     if any(p in low for p in CHEAP_PATTERNS):
@@ -942,7 +950,7 @@ def _worker_too_expensive(model):
     k3, ecc.'). Prezzo noto VINCE sul nome: un 'pro' gratis resta ammesso, un
     'flash' a $3/M e' escluso; nessun segnale di costo -> escluso."""
     s = str(model)
-    if s in ("moe-model", "moe-amd-model", "fast-model", "embedding-model"):
+    if s in ("moe-model", "moe-amd-model", "fast-model", "turbo-model", "embedding-model"):
         return False                      # hardware locale: costo zero
     hint = _TIER_HINTS.get(s)
     if hint is not None and hint >= 0:    # prezzo del NOSTRO canale: autorevole
@@ -1958,6 +1966,8 @@ MAP_ORIGIN = "context_map_reduce"
 COMPACTOR_INPUT_TOKENS = {
     # fast-model: Ornith i1 IQ4_XS sul 3060, motore a 196608 (KV q8_0).
     "fast-model": 163840,
+    # turbo-model: motore a 65536 (Qwen3.5-4B Heretic, reasoning off).
+    "turbo-model": 32768,
     # moe-model/moe-amd-model: motore a 262144; tetto conservativo 163840.
     "moe-model": 163840,
     "moe-amd-model": 163840,
