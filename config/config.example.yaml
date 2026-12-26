@@ -94,9 +94,13 @@ model_list:
   # --- moe-nvidia-model (local AI PC, llama-swap): Qwen4-35B-A3B MoE su RTX 3060 ---
   # Stesso modello di moe-model ma su CUDA0 (RTX 3060) only con esperti MoE in
   # RAM, 16384 di contesto, vision (text+image->text), tools, reasoning OFF
-  # (non-thinking per velocita). Default reasoning_effort rimosso in
-  # reasoning_clamp.py. Stessa gate degli altri modelli locali; nessun fallback
-  # (modello autonomo).
+  # di default (non-thinking per velocita). In reasoning_clamp.py:
+  # reasoning_effort low/high/xhigh (medium -> clamp low) inoltrato SOLO se
+  # la richiesta mette chat_template_kwargs.enable_thinking=true; altrimenti
+  # viene rimosso (llama-server --reasoning off risponde 500 "Conflicting
+  # thinking settings" senza lo switch). Nessun default iniettato: thinking
+  # resta off senza richiesta esplicita. Stessa gate degli altri modelli
+  # locali; nessun fallback (modello autonomo).
   - model_name: moe-nvidia-model
     litellm_params:
       model: openai/moe-nvidia-model

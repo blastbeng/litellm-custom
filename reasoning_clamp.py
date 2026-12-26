@@ -554,9 +554,13 @@ EFFORTS_BY_MODEL = (
     # turbo-model: llama-server gira con --reasoning off (non-thinking):
     # lista VUOTA = reasoning_effort sempre rimosso (come l'embedding).
     ("turbo-model", ()),
-    # moe-nvidia-model: llama-server gira con --reasoning off (non-thinking):
-    # lista VUOTA = reasoning_effort sempre rimosso.
-    ("moe-nvidia-model", ()),
+    # moe-nvidia-model: llama-server gira con --reasoning off, ma il chat
+    # template accetta low/high/xhigh quando la richiesta accende il thinking
+    # per-request (chat_template_kwargs.enable_thinking=true).  In _apply il
+    # reasoning_effort si inoltra SOLO in quel caso; senza lo switch viene
+    # rimosso (llama-server risponde 500 "Conflicting thinking settings").
+    # medium non e' nel vocabolario del template (low/high/xhigh) -> clamp low.
+    ("moe-nvidia-model", ("low", "high", "xhigh")),
     # NVIDIA Nemotron: non compare nel listing chat -> SCONOSCIUTO; il ramo
     # synthetic/ non inietta allora nulla (vale il default del modello).
     # Gemini (OpenAI-compat): verificato 2026-12-06 su gemini-2.5-flash,
@@ -4988,6 +4992,16 @@ class ReasoningClamp(CustomLogger):
             # openrouter/*, ollama-cloud/*, prefissi futuri: passano INALTERATI.
             supported = _efforts_for(model) if "/" not in model else None
         val, action = _normalize_effort(eff, supported)
+        if val and model == "moe-nvidia-model":
+            # llama-server --reasoning off: il template parte con enable_thinking=false e
+            # rifiuta reasoning_effort senza lo switch (500 "Conflicting thinking settings").
+            # Inoltra l'effort solo se QUESTA richiesta accende il thinking; altrimenti lo
+            # rimuove (il thinking resta spento, nessun errore).
+            ctw = data.get("chat_template_kwargs")
+            if ctw is None and isinstance(data.get("extra_body"), dict):
+                ctw = data["extra_body"].get("chat_template_kwargs")
+            if not (isinstance(ctw, dict) and ctw.get("enable_thinking") is True):
+                val, action = None, "drop"
         if val:
             data["reasoning_effort"] = val
         if (forced_default or hdr_eff is not None

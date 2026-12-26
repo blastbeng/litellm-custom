@@ -372,10 +372,19 @@ the provider picked (`medium`, `high`, or nothing at all). No default lives in
 `config.yaml`.
 
 **Exception — `moe-model` and `moe-amd-model`**: they default to **`xhigh`**.
-`turbo-model` and `moe-nvidia-model` run with `--reasoning off`: their
-vocabulary is empty, so any `reasoning_effort` is removed.
-For a direct request to either model with no usable effort in the header or
-body — including an empty value and the omit keywords below —
+`turbo-model` runs with `--reasoning off`: its vocabulary is empty, so any
+`reasoning_effort` is removed. **`moe-nvidia-model`** also runs with
+`--reasoning off`, but its chat template accepts `low/high/xhigh` when the
+request turns thinking on per request (`chat_template_kwargs.enable_thinking:
+true`): `reasoning_effort` is forwarded only in that case, and is dropped when
+`enable_thinking` is not `true` (sending it without the switch makes
+llama-server answer HTTP 500 "Conflicting thinking settings:
+enable_thinking=false with reasoning_effort=…"). `medium` is not in the
+template vocabulary and clamps down to `low`. This model is **not** in
+`DEFAULT_EFFORT_BY_MODEL`: with no header/body effort, nothing is injected and
+thinking stays off.
+For a direct request to `moe-model` or `moe-amd-model` with no usable effort in
+the header or body — including an empty value and the omit keywords below —
 `reasoning_clamp` injects `reasoning_effort: "xhigh"`. An explicit real value
 (`low`, `high`, …) is still honoured and normalized; `medium` clamps down to
 `low` on their `low/high/xhigh` vocabulary. This exception lives in
@@ -445,7 +454,8 @@ published *and* the deployment points at one of them, the parameter is
 | `qwencloud/*` | per model, from the listing `reasoning_parameters.efforts` (qwencloud-gw injects it from the QwenCloud docs) | `xhigh`/`max` → the model's top valid value; model known from the listing **without** a vocabulary → parameter removed; listing not read yet → value passed unchanged |
 | `openrouter/*`, `ollama-cloud/*` | not declared by the endpoint | value passed **unchanged** (OpenRouter documents `max/xhigh/high/medium/low/minimal/none`) |
 | `moe-model`, `moe-amd-model` (local) | `low/high/xhigh` (`EFFORTS_BY_MODEL` + dynamic llama-swap listing) | absent/empty/omit keyword → **`xhigh`**; explicit value normalized |
-| `turbo-model`, `moe-nvidia-model` (local) | empty list in `EFFORTS_BY_MODEL` | `--reasoning off` upstream: any `reasoning_effort` is **removed** |
+| `turbo-model` (local) | empty list in `EFFORTS_BY_MODEL` | `--reasoning off` upstream: any `reasoning_effort` is **removed** |
+| `moe-nvidia-model` (local) | `low/high/xhigh` (`EFFORTS_BY_MODEL` + dynamic llama-swap listing) | `--reasoning off` upstream: effort forwarded **only** when the body has `chat_template_kwargs.enable_thinking: true` (otherwise removed — avoids the HTTP 500 "Conflicting thinking settings"); `medium` clamps to `low`; no injected default (thinking stays off without an explicit request) |
 | everything else (other local models, future prefixes) | not declared | value passed unchanged |
 
 Every decision is logged, except a plain body `keep`/`pass`/`omit`. The
@@ -1082,7 +1092,10 @@ exposes **65536** (Qwen3.5-4B Heretic Q4_K_M imatrix, mmproj-Q8_0, q8_0 KV,
 `--reasoning off`, CUDA0 on the RTX 3060). `moe-nvidia-model` also exposes
 **16384** (Qwen4-35B-A3B MoE on the RTX 3060 with experts in CPU RAM,
 `--reasoning off`, no MTP; tuned to `-ncmoe 14 -t 8` on Linux and `-ncmoe 13
--t 12` on Windows, q8_0 KV). `moe-model` and `moe-amd-model` (Qwen4-35B-A3B MoE,
+-t 12` on Windows, q8_0 KV) and accepts `reasoning_effort` `low`/`high`/`xhigh`
+only when the request sets `chat_template_kwargs.enable_thinking=true`
+(otherwise the effort is dropped — see `reasoning_effort` handling).
+`moe-model` and `moe-amd-model` (Qwen4-35B-A3B MoE,
 llama-server; the latter pinned to the RX 7800 XT only) expose **262144**,
 support `reasoning_effort` `low`/`high`/`xhigh` and default to `xhigh` in
 `reasoning_clamp.py`. The upstream rejects oversized requests with its
