@@ -450,8 +450,8 @@ CONTEXT_BY_PREFIX = (
     # 65536 ctx (--ctx-size 65536, q8_0 KV, reasoning off).
     ("turbo-model", 65536),
     # moe-nvidia-model (Qwen4-35B-A3B MoE su CUDA0 RTX 3060, esperti in RAM):
-    # 65536 ctx (--ctx-size 65536, q8_0 KV, reasoning off).
-    ("moe-nvidia-model", 65536),
+    # 16384 ctx (--ctx-size 16384, q8_0 KV, reasoning off).
+    ("moe-nvidia-model", 16384),
     ("moe-model", 262144),
     ("moe-amd-model", 262144),
     # 142 (cheap stack): STESSO modello sul 142, ma llama-server gira con
@@ -579,7 +579,7 @@ EFFORTS_BY_MODEL = (
 
 DEFAULT_CONTEXT = 131072  # il piu' piccolo: clamp conservativo per l'ignoto
 
-PINNED_CONTEXT = {"fast-model": 196608, "turbo-model": 65536, "moe-nvidia-model": 65536}
+PINNED_CONTEXT = {"fast-model": 196608, "turbo-model": 65536, "moe-nvidia-model": 16384}
 MIN_OUTPUT_TOKENS = 1024  # sotto questo una risposta reasoning non e' utile
 SAFETY_MARGIN = 1024      # margine per l'errore della stima
 # F-EVIT: ultima spiaggia prima del 413 - se il PROMPT da solo ci sta
@@ -1983,8 +1983,8 @@ COMPACTOR_INPUT_TOKENS = {
     "fast-model": 163840,
     # turbo-model: motore a 65536 (Qwen3.5-4B Heretic, reasoning off).
     "turbo-model": 32768,
-    # moe-nvidia-model: motore a 65536 (Qwen4-35B-A3B MoE, esperti in RAM, reasoning off).
-    "moe-nvidia-model": 32768,
+    # moe-nvidia-model: motore a 16384 (Qwen4-35B-A3B MoE, esperti in RAM, reasoning off).
+    "moe-nvidia-model": 8192,
     # moe-model/moe-amd-model: motore a 262144; tetto conservativo 163840.
     "moe-model": 163840,
     "moe-amd-model": 163840,

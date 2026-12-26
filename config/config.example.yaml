@@ -93,7 +93,7 @@ model_list:
 
   # --- moe-nvidia-model (local AI PC, llama-swap): Qwen4-35B-A3B MoE su RTX 3060 ---
   # Stesso modello di moe-model ma su CUDA0 (RTX 3060) only con esperti MoE in
-  # RAM, 65536 di contesto, vision (text+image->text), tools, reasoning OFF
+  # RAM, 16384 di contesto, vision (text+image->text), tools, reasoning OFF
   # (non-thinking per velocita). Default reasoning_effort rimosso in
   # reasoning_clamp.py. Stessa gate degli altri modelli locali; nessun fallback
   # (modello autonomo).
@@ -108,11 +108,11 @@ model_list:
       allowed_fails_policy: *backend_cooldown
       cooldown_time: 45
       id: local-moe-nvidia-backend
-      # Contesto lato engine: 65536 (llama-swap --ctx-size 65536). Allineato a
+      # Contesto lato engine: 16384 (llama-swap --ctx-size 16384). Allineato a
       # CONTEXT_BY_PREFIX e PINNED_CONTEXT in reasoning_clamp.py.
-      max_input_tokens: 65536
-      max_output_tokens: 32768
-      max_tokens: 32768
+      max_input_tokens: 16384
+      max_output_tokens: 8192
+      max_tokens: 8192
 
   # --- fast-model (local AI PC, llama-swap): modello autonomo ---
   # Ornith-1.5-9B uncensored i1 IQ4_XS + mmproj f16, CUDA0 (RTX 3060) only,
