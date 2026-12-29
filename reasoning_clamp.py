@@ -370,7 +370,7 @@ def _upstream_notice(text):
 # fast-model su llama-swap, poi il cloud GRATIS.
 #   1) fast-model (llama-swap sul PC locale, via llama-gate -> 503 in
 #      ~2s col PC spento; una richiesta alla volta, quindi regge quando il
-#      cloud e' a quota/429. Contesto reale 196608)
+#      cloud e' a quota/429. Contesto reale 65536)
 #   2) openrouter/free (cloud, GRATIS: meta-router che sceglie da solo il
 #      miglior modello free disponibile lato OpenRouter)
 # Il nome cloud e' CONCRETO, risolto dalla wildcard "openrouter/*" del
@@ -432,8 +432,8 @@ LLAMA_SWAP_MEDIA_PREFIX = "llama-swap/"
 # un contesto cambiato li' va cambiato anche qui.
 CONTEXT_BY_PREFIX = (
     # locali, ALLINEATI a llama-swap sul PC locale.
-    # fast-model (Ornith-1.5-9B uncensored i1 IQ4_XS, CUDA0 RTX 3060):
-    # 196608 ctx (q8_0 KV).
+    # fast-model (Ornith-1.5-9B IQ4_XS + DFlash Q4_K_M draft, CUDA0 RTX 3060):
+    # 65536 ctx (q8_0 KV).
     # moe-model e moe-amd-model (llama-server, Qwen4-35B-A3B MoE, il secondo
     # solo RX 7800 XT): 262144 dal listing llama-swap (context_length /
     # context_window 262144, n_ctx 262144).
@@ -445,7 +445,7 @@ CONTEXT_BY_PREFIX = (
     # di compattazione AVVIATA E INUTILE e 413 su un prompt che C'ENTRAVA
     # (est 148443 < 524288, _DYN_CTX vuoto al momento dell'incidente): la
     # tabella statica ora e' vera per-modello e non dipende dal daemon.
-    ("fast-model", 196608),
+    ("fast-model", 65536),
     # turbo-model (Qwen3.5-4B Heretic Q4_K_M imatrix, CUDA0 RTX 3060):
     # 65536 ctx (--ctx-size 65536, q8_0 KV, reasoning off).
     ("turbo-model", 65536),
@@ -583,7 +583,7 @@ EFFORTS_BY_MODEL = (
 
 DEFAULT_CONTEXT = 131072  # il piu' piccolo: clamp conservativo per l'ignoto
 
-PINNED_CONTEXT = {"fast-model": 196608, "turbo-model": 65536, "moe-nvidia-model": 65536}
+PINNED_CONTEXT = {"fast-model": 65536, "turbo-model": 65536, "moe-nvidia-model": 65536}
 MIN_OUTPUT_TOKENS = 1024  # sotto questo una risposta reasoning non e' utile
 SAFETY_MARGIN = 1024      # margine per l'errore della stima
 # F-EVIT: ultima spiaggia prima del 413 - se il PROMPT da solo ci sta
@@ -1983,8 +1983,10 @@ MAP_ORIGIN = "context_map_reduce"
 # Oltre: un chunk da 196k costa ~350 s di solo prefill e sfonda il budget di
 # livello (WORKER_TIME_BUDGET_S) al primo chunk -> riassunti parziali.
 COMPACTOR_INPUT_TOKENS = {
-    # fast-model: Ornith i1 IQ4_XS sul 3060, motore a 196608 (KV q8_0).
-    "fast-model": 163840,
+    # fast-model: Ornith-1.5-9B IQ4_XS + DFlash sul 3060, motore a 65536 (KV q8_0).
+    # Tetto 49152 (12 x 4096): chunk pieno + sintesi (MAP_OUTPUT_TOKENS 4096,
+    # retry 8192) + template stanno nei 16384 residui, come il 2026-12-06.
+    "fast-model": 49152,
     # turbo-model: motore a 65536 (Qwen3.5-4B Heretic, reasoning off).
     "turbo-model": 32768,
     # moe-nvidia-model: motore a 65536 (Qwen4-35B-A3B MoE, esperti in RAM, reasoning off).

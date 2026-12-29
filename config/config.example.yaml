@@ -119,9 +119,10 @@ model_list:
       max_tokens: 32768
 
   # --- fast-model (local AI PC, llama-swap): modello autonomo ---
-  # Ornith-1.5-9B uncensored i1 IQ4_XS + mmproj f16, CUDA0 (RTX 3060) only,
-  # 196608 di contesto, vision (text+image->text), tools, reasoning.
-  # Stessa gate degli altri modelli locali; nessun fallback.
+  # Ornith-1.5-9B IQ4_XS + DFlash Q4_K_M draft + mmproj BF16, CUDA0 (RTX 3060)
+  # only, 65536 di contesto, vision (text+image->text), tools, reasoning,
+  # DFlash draft n-max 6 (speculative decoding lossless). Stessa gate degli
+  # altri modelli locali; nessun fallback.
   - model_name: fast-model
     litellm_params:
       model: openai/fast-model
@@ -133,9 +134,9 @@ model_list:
       allowed_fails_policy: *backend_cooldown
       cooldown_time: 45
       id: local-fast-backend
-      max_input_tokens: 196608
-      max_output_tokens: 65536
-      max_tokens: 65536
+      max_input_tokens: 65536
+      max_output_tokens: 32768
+      max_tokens: 32768
 
   # --- turbo-model (local AI PC, llama-swap): Qwen3.5-4B Heretic ---
   # Qwen3.5-4B Heretic (coder3101 abliteration, Q4_K_M imatrix) + mmproj Q8_0,
