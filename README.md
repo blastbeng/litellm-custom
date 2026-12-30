@@ -288,7 +288,7 @@ models: PC off → 503 in ~2s, huge model loading → up to 30 min.
   (`vid-latentsync`). The old sd.cpp `/v1/images/generations` video route
   belonged to the removed `qwen-flash-media-stack-linux`.
 - **The chat models of llama-swap keep their unprefixed names**
-  (`moe-model`, `moe-amd-model`, `moe-nvidia-model`, `fast-model`, `turbo-model`, `embedding-model`), with their explicit
+  (`moe-model`, `moe-amd-model`, `moe-nvidia-model`, `fast-model`, `turbo-nvidia-model`, `turbo-amd-model`, `embedding-model`), with their explicit
   entries and real contexts — that is why a single `llama-swap/*` wildcard is
   *not* used: it would swallow them too.
 - **No fallback** (user request 2026-10-16) — see the fallback policy below.
@@ -307,10 +307,11 @@ No local model is the universal fallback (user request 2026-10-25).
 `fast-model` (Ornith 1.5 9B IQ4_XS + DFlash Q4_K_M draft, CUDA0 on the RTX 3060,
 65536 context, vision + tools, standalone) is the **local step** of two
 chains only: `synthetic/syn:small:text` and `synthetic/syn:small:vision`
-(identical chains). `turbo-model` (Qwen3.5-4B Heretic Q4_K_M imatrix + mmproj
-Q8_0, CUDA0 on the RTX 3060, 65536 context, vision + tools, thinking off) is
-the additional latency-first standalone local model; it is not part of those
-chains and is invoked directly. When a chain is exhausted, the upstream error
+(identical chains). `turbo-nvidia-model` (Qwen3.5-4B Heretic MTP Q4_K_M imatrix
++ mmproj Q8_0, CUDA0 on the RTX 3060, 65536 context, vision + tools, thinking
+off) and `turbo-amd-model` (the same clone on the RX 7800 XT, Vulkan0, ttl
+1800, never preloaded) are the latency-first standalone local models; they are
+not part of those chains and are invoked directly. When a chain is exhausted, the upstream error
 reaches the client unchanged.
 
 Chains (per-request, implemented in `reasoning_clamp.py`):
@@ -339,8 +340,10 @@ Chains (per-request, implemented in `reasoning_clamp.py`):
 - **`fast-model`** (requested directly) → **no fallback** (standalone local
   llama-swap model on the RTX 3060, 65536 context; it is also a *step* of
   the chains above).
-- **`turbo-model`** (requested directly) → **no fallback** (standalone local
-  llama-swap model on the RTX 3060, 65536 context, thinking off).
+- **`turbo-nvidia-model`** (requested directly) → **no fallback** (standalone
+  local llama-swap model on the RTX 3060, 65536 context, thinking off).
+- **`turbo-amd-model`** (requested directly) → **no fallback** (same model on
+  the RX 7800 XT via Vulkan, 65536 context, thinking off).
 - **`embedding-model`** (requested directly) → **`embedding-model-cheap`**
   (user request 2026-11-25): same model on the Orange Pi, so embeddings keep
   working while the PC is off. Also wired statically in
@@ -372,8 +375,14 @@ the provider picked (`medium`, `high`, or nothing at all). No default lives in
 `config.yaml`.
 
 **Exception — `moe-model` and `moe-amd-model`**: they default to **`xhigh`**.
-`turbo-model` runs with `--reasoning off`: its vocabulary is empty, so any
-`reasoning_effort` is removed. **`moe-nvidia-model`** also runs with
+`turbo-nvidia-model` / `turbo-amd-model` run with `--reasoning off` and their
+Qwen3.5 chat template has only the boolean `enable_thinking` (no effort
+vocabulary): an explicit `reasoning_effort` (`low`/`medium`/`high`/`xhigh`,
+body or `x-litellm-reasoning-effort` header) is treated as a request for
+thinking and the callback sets `chat_template_kwargs.enable_thinking=true` for
+that request (the effort is forwarded too and ignored by the template);
+without an effort or with `enable_thinking:false` / effort `none`/`off` the
+thinking stays off. **`moe-nvidia-model`** also runs with
 `--reasoning off`, but its chat template accepts `low/high/xhigh` when the
 request turns thinking on per request (`chat_template_kwargs.enable_thinking:
 true`): `reasoning_effort` is forwarded only in that case, and is dropped when
@@ -454,7 +463,7 @@ published *and* the deployment points at one of them, the parameter is
 | `qwencloud/*` | per model, from the listing `reasoning_parameters.efforts` (qwencloud-gw injects it from the QwenCloud docs) | `xhigh`/`max` → the model's top valid value; model known from the listing **without** a vocabulary → parameter removed; listing not read yet → value passed unchanged |
 | `openrouter/*`, `ollama-cloud/*` | not declared by the endpoint | value passed **unchanged** (OpenRouter documents `max/xhigh/high/medium/low/minimal/none`) |
 | `moe-model`, `moe-amd-model` (local) | `low/high/xhigh` (`EFFORTS_BY_MODEL` + dynamic llama-swap listing) | absent/empty/omit keyword → **`xhigh`**; explicit value normalized |
-| `turbo-model` (local) | empty list in `EFFORTS_BY_MODEL` | `--reasoning off` upstream: any `reasoning_effort` is **removed** |
+| `turbo-nvidia-model`, `turbo-amd-model` (local) | `low/medium/high/xhigh` in `EFFORTS_BY_MODEL` | `--reasoning off` upstream + Qwen3.5 template with only `enable_thinking`: an effort **sets `chat_template_kwargs.enable_thinking=true`** for the request and is forwarded (ignored by the template); `none`/`off` or explicit `enable_thinking:false` → effort removed, thinking stays off |
 | `moe-nvidia-model` (local) | `low/high/xhigh` (`EFFORTS_BY_MODEL` + dynamic llama-swap listing) | `--reasoning off` upstream: effort forwarded **only** when the body has `chat_template_kwargs.enable_thinking: true` (otherwise removed — avoids the HTTP 500 "Conflicting thinking settings"); `medium` clamps to `low`; no injected default (thinking stays off without an explicit request) |
 | everything else (other local models, future prefixes) | not declared | value passed unchanged |
 
@@ -535,7 +544,7 @@ all is still refused). With
 `enable_pre_call_checks: false` litellm performs **no** context check at all,
 so a big-prompt request kills the **whole fallback chain**
 (`synthetic/*` has no fallback since 2026-10-28; 65536 for `fast-model`,
-65536 for `turbo-model` and `moe-nvidia-model`, 262144 for `moe-model`/`moe-amd-model`, 131072 floor
+65536 for `turbo-nvidia-model`/`turbo-amd-model`/`moe-nvidia-model`, 262144 for `moe-model`/`moe-amd-model`, 131072 floor
 for the synthetic wildcard — real per-model contexts via `_window_for`).
 
 `reasoning_clamp.py` therefore clamps `max_tokens` (and
@@ -593,10 +602,11 @@ Contexts live in `CONTEXT_BY_PREFIX` in `reasoning_clamp.py` and **must stay
 aligned with `model_info.max_input_tokens` in `config.yaml` and with the
 `--ctx-size` actually passed to the engine** — `fast-model` is **65536**
 (Ornith-1.5-9B IQ4_XS + DFlash Q4_K_M draft, mmproj BF16, q8_0 KV on the RTX 3060),
-`turbo-model` is **65536** (Qwen3.5-4B Heretic Q4_K_M imatrix, mmproj-Q8_0,
-q8_0 KV, thinking off, RTX 3060), `moe-nvidia-model` is **65536** (Qwen4-35B-A3B
-MoE on the RTX 3060 with experts in CPU RAM, q4_0 KV, thinking off) and `moe-model` /
-`moe-amd-model` (llama-server, Qwen4-35B-A3B MoE) are **262144**.
+`turbo-nvidia-model` and `turbo-amd-model` are **65536** (Qwen3.5-4B Heretic
+MTP Q4_K_M imatrix, mmproj-Q8_0, q8_0 KV, thinking off; 3060 CUDA / 7800 XT
+Vulkan), `moe-nvidia-model` is **65536** (Qwen4-35B-A3B MoE on the RTX 3060
+with experts in CPU RAM, Q5_1 n-gram table, q4_0 KV, thinking off) and
+`moe-model` / `moe-amd-model` (llama-server, Qwen4-35B-A3B MoE) are **262144**.
 The old 163840 was a stale local cap: the clamp was budgeting 98k tokens less
 than the engine really had. **synthetic is
 13 explicit entries** (12 chat + the nomic embedding) with the real per-model contexts exposed on `/v1/models`
@@ -702,7 +712,7 @@ tier. **Tier 0 — free**: `openrouter/free`,
 gateway/brand name contains `free`, models whose gateway `/models` listing
 declares a zero price (captured live during wildcard expansion — a provider
 listing a new free model is picked up without code changes), and the local
-hardware models (`fast-model`, `turbo-model`, `moe-nvidia-model`, `moe-model`, `moe-amd-model` — own GPU, zero cost).
+hardware models (`fast-model`, `turbo-nvidia-model`, `turbo-amd-model`, `moe-nvidia-model`, `moe-model`, `moe-amd-model` — own GPU, zero cost).
 **Tier 1 — cheap**: first the **listing price** when known — prompt price ≤
 `CHEAP_PRICE_USD_PER_TOKEN = 5e-7` (≈ $0.50/M prompt tokens; zero ⇒ tier 0,
 hidden/negative prices are ignored) — otherwise **29 name patterns**: `gpt-oss`,
@@ -757,7 +767,7 @@ choice is not controllable.
 |---|---|---|
 | **B** | Compact the **history** (everything before the last `user` message) with the **request's own model** (2026-10-28), 45 s, no retries, no fallbacks. Legacy wildcard-name requests only: the dynamic pool in cost-tier order, `COMPACTOR_MODELS` first inside a tier. | Faithful summary |
 | **C** | `litellm.compression.compress()` — BM25 scoring, low-relevance messages replaced by stubs, system/last-user/last-assistant protected. **Zero LLM calls**, target = 55 % of the context. **Skipped on agentic requests** (body with `tools`/`functions`, or history with `role: tool`, `tool_calls`, `function_call`, or Responses `function_call_output`): on a tool-calling loop the stub is worse than the 413 because the model believes the output is retrievable. Applied only when it actually **settles** the request (`_settled`, measured with the proxy's own estimator — litellm reports on a different scale: 174 197 claimed vs ~261 k estimated); otherwise it is discarded and the cascade continues on the pristine transcript (2026-11-24: on a 12 GB local model C saved only 16 %, T2 then summarised already-stubbed text and E re-summarised the result — pure churn). | **Yes** — the `litellm_content_retrieve` tool is *not* injected and the originals are *not* kept: nothing in this stack serves that tool, so a stub is gone for good. That is why C comes after B, and why the stub's "Use litellm_content_retrieve" sentence is rewritten into an explicit "removed for good" note (`_honest_stubs`) so no client chases a tool that does not exist. |
-| **T** | **Split + compress the oversized last `user` message** — the mass often sits in the agent's compiled prompt, which B/C/E keep verbatim. Anchors are preserved verbatim (head 3000 chars / tail 6000 chars, the client's current request lives at the tail) and the middle is chunked (max 8; 90k tokens for cloud workers, up to `COMPACTOR_INPUT_TOKENS` — **163 840** for `moe-model` / `moe-amd-model`, **49 152** for `fast-model`, **32 768** for `turbo-model` / `moe-nvidia-model`, measured in *estimated tokens* not chars) and summarised by the **request's own model**. A structured note marks the compression. | Yes (middle only) |
+| **T** | **Split + compress the oversized last `user` message** — the mass often sits in the agent's compiled prompt, which B/C/E keep verbatim. Anchors are preserved verbatim (head 3000 chars / tail 6000 chars, the client's current request lives at the tail) and the middle is chunked (max 8; 90k tokens for cloud workers, up to `COMPACTOR_INPUT_TOKENS` — **163 840** for `moe-model` / `moe-amd-model`, **49 152** for `fast-model`, **32 768** for `turbo-nvidia-model` / `turbo-amd-model` / `moe-nvidia-model`, measured in *estimated tokens* not chars) and summarised by the **request's own model**. A structured note marks the compression. | Yes (middle only) |
 | **T2** | **Compress the messages after the last `user` message in place** (tool results, assistant turns) — B/C/E keep the whole tail verbatim and T only touches the last `user` message, so when the mass sits in oversized tool results none of them can help (incident 2026-10-06: 126 640-token tail of which only 842 tokens in the last `user` message). Biggest message first, one at a time, re-estimating after each until the estimate is ≤ **95 % of the context**; only the text `content` is replaced with a summary note — roles, `tool_call_id` and `tool_calls` stay intact so no orphaned tool result 400s. | Yes |
 | **E** | Map/reduce over the whole history: ≤ 90k-token chunks (max 8, same local cap as T), each summarised by the **request's own model** (`MAP_TIMEOUT_S = 420 s` each — a 163k-token chunk on the 3060 is ~230 s of prefill + synthesis, measured), partials re-placed before the current request. | Yes |
 | **T3** | **Deterministic truncation, no model involved**: keeps head (35 %) and tail of the oversized messages after the last `user` message (and the middle of the last `user` message) and drops the centre, re-estimating after each cut until the estimate is ≤ **95 % of the context**. Last chance before the 413 — it is the only level that *always* gains when T/T2 cannot (short last `user`, compactor down/OOM/quarantined). Incident 2026-11-20 17:23: tail 260 578 tokens, last `user` 536, local worker dead → T skipped, T2 `no-gain`, deterministic 413. | Yes (middle of tool results dropped) |
@@ -1087,12 +1097,13 @@ without restarting anything. `trust/` contains **only** the public bundle —
 
 The context reported by `llama-server` is **`--ctx-size / -np`**: `-np 1`, so
 `fast-model` exposes the whole **65536** (Ornith-1.5-9B IQ4_XS + DFlash
-Q4_K_M draft, mmproj BF16, q8_0 KV, CUDA0 on the RTX 3060) and `turbo-model`
-exposes **65536** (Qwen3.5-4B Heretic Q4_K_M imatrix, mmproj-Q8_0, q8_0 KV,
-`--reasoning off`, CUDA0 on the RTX 3060). `moe-nvidia-model` also exposes
+Q4_K_M draft, mmproj BF16, q8_0 KV, CUDA0 on the RTX 3060) and
+`turbo-nvidia-model` / `turbo-amd-model` expose **65536** (Qwen3.5-4B Heretic
+MTP Q4_K_M imatrix, mmproj-Q8_0, q8_0 KV, `--reasoning off`; CUDA0 on the RTX
+3060 / Vulkan0 on the RX 7800 XT). `moe-nvidia-model` also exposes
 **65536** (Qwen4-35B-A3B MoE on the RTX 3060 with experts in CPU RAM,
-`--reasoning off`, no MTP; tuned to `-ncmoe 18 -t 8` on Linux and `-ncmoe 18
--t 12` on Windows, q4_0 KV, ubatch 2048) and accepts `reasoning_effort` `low`/`high`/`xhigh`
+Q5_1 n-gram table, `--reasoning off`, no MTP; tuned to `-ncmoe 18 -t 8` on
+Linux and `-ncmoe 17 -t 12` on Windows, q4_0 KV, ubatch 2048) and accepts `reasoning_effort` `low`/`high`/`xhigh`
 only when the request sets `chat_template_kwargs.enable_thinking=true`
 (otherwise the effort is dropped — see `reasoning_effort` handling).
 `moe-model` and `moe-amd-model` (Qwen4-35B-A3B MoE,
@@ -1104,8 +1115,9 @@ A context flip must be kept in sync in **four** places: llama-swap's `cmd`
 (`--ctx-size`) and its `capabilities.context`, `config.yaml` (`model_info`),
 `config.example.yaml`, and `CONTEXT_BY_PREFIX` in `reasoning_clamp.py`.
 `fast-model` is also pinned in `PINNED_CONTEXT` to **65536**, and
-`turbo-model` to **65536** and `moe-nvidia-model` to **65536**, so a stale llama-gate listing cannot raise
-`_window_for` above the declared ceiling.
+`turbo-nvidia-model` / `turbo-amd-model` to **65536** and `moe-nvidia-model`
+to **65536**, so a stale llama-gate listing cannot raise `_window_for` above
+the declared ceiling.
 
 **Note on 5-minute client timeouts (AiderDesk and similar AI-SDK clients).**
 `Headers Timeout Error` after exactly 5 minutes is **not litellm**: litellm's
