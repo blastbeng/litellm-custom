@@ -118,14 +118,14 @@ model_list:
       max_output_tokens: 32768
       max_tokens: 32768
 
-  # --- fast-model (local AI PC, llama-swap): modello autonomo ---
+  # --- fast-nvidia-model (local AI PC, llama-swap): modello autonomo ---
   # Ornith-1.5-9B IQ4_XS + DFlash Q4_K_M draft + mmproj BF16, CUDA0 (RTX 3060)
   # only, 65536 di contesto, vision (text+image->text), tools, reasoning,
   # DFlash draft n-max 6 (speculative decoding lossless). Stessa gate degli
   # altri modelli locali; nessun fallback.
-  - model_name: fast-model
+  - model_name: fast-nvidia-model
     litellm_params:
-      model: openai/fast-model
+      model: openai/fast-nvidia-model
       api_base: http://llama-gate/v1
       api_key: dummy
       timeout: 1800
@@ -191,7 +191,7 @@ model_list:
   # non disponibile la richiesta cade qui (llama-swap: Qwen3-Embedding-0.6b
   # su CPU, 4096 token per richiesta: --ctx-size 4096 e, dal 2026-11-25, anche
   # -np 2 tolto -> UNO slot, come sul 142). Stessa gate di
-  # moe-model/moe-nvidia-model/fast-model/turbo-nvidia-model/turbo-amd-model: PC spento = 503 in ~2s (connect timeout), host che
+  # moe-model/moe-nvidia-model/fast-nvidia-model/turbo-nvidia-model/turbo-amd-model: PC spento = 503 in ~2s (connect timeout), host che
   # rifiuta la porta = 503 in ~0.4s.
   - model_name: embedding-model
     litellm_params:
@@ -264,7 +264,7 @@ model_list:
   # e manda a llama-swap l'id NATIVO "img-flux-dev" (llama-swap vuole il suo
   # id, non il nome pubblico). Il nome PUBBLICO resta "llama-swap/img-flux-dev".
   # NON e' la wildcard generica "llama-swap/*": quella catturerebbe anche
-  # moe-model/moe-amd-model/moe-nvidia-model/fast-model/turbo-nvidia-model/turbo-amd-model/embedding-model, che qui sopra hanno gia' le loro
+  # moe-model/moe-amd-model/moe-nvidia-model/fast-nvidia-model/turbo-nvidia-model/turbo-amd-model/embedding-model, che qui sopra hanno gia' le loro
   # entry esplicite con contesti reali.
   # mode: la ROTTA della richiesta sceglie l'endpoint (/v1/images/generations
   # o /v1/audio/speech), NON il mode; mode serve al listing, alle UI e alla
@@ -873,19 +873,19 @@ litellm_settings:
   # (ollama-cloud/* resta ollama.com, provider cloud separato dai locali)
   # - synthetic/*  -> NESSUN fallback (restano solo le catene esatte
   #   syn:small:text, syn:small:vision e l'embedding nomic qui sotto)
-  # - synthetic/syn:small:text -> fast-model -> openrouter/free
-  #   (fast-model e' il modello LOCALE su llama-swap sul 3060, poi il cloud
+  # - synthetic/syn:small:text -> fast-nvidia-model -> openrouter/free
+  #   (fast-nvidia-model e' il modello LOCALE su llama-swap sul 3060, poi il cloud
   #   GRATIS openrouter/free come rete di sicurezza col PC spento: nomi concreti,
   #   il primo e' un deployment di questa config, il secondo e' risolto dalla
   #   wildcard openrouter/* del model_list - vedi reasoning_clamp,
   #   SYN_SMALL_TEXT_FALLBACKS)
-  # - synthetic/syn:small:vision -> IDENTICA a syn:small:text: fast-model ->
-  #   openrouter/free, stessi gradini e stesso ordine. fast-model dichiara
+  # - synthetic/syn:small:vision -> IDENTICA a syn:small:text: fast-nvidia-model ->
+  #   openrouter/free, stessi gradini e stesso ordine. fast-nvidia-model dichiara
   #   supports_vision: true, quindi il gradino locale serve anche l'input vision.
   # - synthetic/hf:nomic-ai/nomic-embed-text-v1.5 -> embedding-model
   #   (embeddings: quando synthetic non e' disponibile la richiesta cade sul
   #   modello embedding di llama-swap; vedi reasoning_clamp)
-  # - moe-model, moe-amd-model, moe-nvidia-model, fast-model, turbo-nvidia-model, turbo-amd-model -> NESSUN fallback (modelli autonomi)
+  # - moe-model, moe-amd-model, moe-nvidia-model, fast-nvidia-model, turbo-nvidia-model, turbo-amd-model -> NESSUN fallback (modelli autonomi)
   # - embedding-model -> embedding-model-cheap (richiesta utente 2026-11-25:
   #   stesso modello Qwen3-Embedding-0.6B sul 142, cosi' la cache semantica
   #   continua a embeddare col PC spento. E' l'UNICA catena embedding: un

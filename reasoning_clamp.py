@@ -56,9 +56,9 @@ self.fallbacks)):
   universale di ogni modello. I modelli locali restano autonomi, invocabili
   direttamente; quando una catena si esaurisce l'errore dell'upstream arriva
   al client.
-  REGOLA (richiesta utente 2026-11-24): fast-model e' il gradino LOCALE di
+  REGOLA (richiesta utente 2026-11-24): fast-nvidia-model e' il gradino LOCALE di
   syn:small:text/vision (SYN_SMALL_*_FALLBACKS). Le richieste DIRETTE a
-  moe-model, moe-amd-model, moe-nvidia-model, fast-model, turbo-nvidia-model e turbo-amd-model restano
+  moe-model, moe-amd-model, moe-nvidia-model, fast-nvidia-model, turbo-nvidia-model e turbo-amd-model restano
   senza fallback (fallbacks=[]).
 
   REGOLA (richiesta utente 2026-10-28): le chiamate INTERNE della cascata
@@ -67,14 +67,14 @@ self.fallbacks)):
 
 - synthetic/*            -> [] (NESSUN fallback; restano solo i rami esatti
   qui sotto - syn:small:text, syn:small:vision, embedding nomic)
-- synthetic/syn:small:text -> ["fast-model","openrouter/free"]
-  (fast-model di llama-swap, una richiesta alla volta, regge dove il cloud
+- synthetic/syn:small:text -> ["fast-nvidia-model","openrouter/free"]
+  (fast-nvidia-model di llama-swap, una richiesta alla volta, regge dove il cloud
   da 429/quota - poi il cloud GRATIS openrouter/free come rete di sicurezza
-  col PC spento. fast-model e openrouter/free sono nomi concreti: il primo e'
+  col PC spento. fast-nvidia-model e openrouter/free sono nomi concreti: il primo e'
   un deployment di config, il secondo lo risolve la wildcard openrouter/* del
   model_list - vedi SYN_SMALL_TEXT_FALLBACKS)
 - synthetic/syn:small:vision -> IDENTICA a syn:small:text: stessi gradini,
-  stesso ordine. fast-model dichiara supports_vision: true, quindi il gradino
+  stesso ordine. fast-nvidia-model dichiara supports_vision: true, quindi il gradino
   locale serve anche l'input vision - vedi SYN_SMALL_VISION_FALLBACKS)
 - synthetic/hf:nomic-ai/nomic-embed-text-v1.5 -> ["embedding-model"]
   (richiesta utente 2026-10-04: modello EMBEDDING su synthetic.new, endpoint
@@ -84,7 +84,7 @@ self.fallbacks)):
 - moe-model         -> [] (modello locale autonomo, nessun fallback)
 - moe-amd-model     -> [] (modello locale autonomo su GPU AMD, nessun fallback)
 - moe-nvidia-model  -> [] (modello locale autonomo su RTX 3060 con esperti in RAM, nessun fallback)
-- fast-model        -> [] (modello locale autonomo, nessun fallback)
+- fast-nvidia-model        -> [] (modello locale autonomo, nessun fallback)
 - turbo-nvidia-model -> [] (modello locale autonomo su RTX 3060, nessun fallback)
 - turbo-amd-model   -> [] (modello locale autonomo su RX 7800 XT (Vulkan), nessun fallback)
 - embedding-model   -> ["embedding-model-cheap"] (richiesta utente 2026-11-25:
@@ -368,8 +368,8 @@ def _upstream_notice(text):
 # catena si esaurisce l'errore dell'upstream arriva al client.
 
 # synthetic/syn:small:text (richiesta utente 2026-11-24): il primo gradino e'
-# fast-model su llama-swap, poi il cloud GRATIS.
-#   1) fast-model (llama-swap sul PC locale, via llama-gate -> 503 in
+# fast-nvidia-model su llama-swap, poi il cloud GRATIS.
+#   1) fast-nvidia-model (llama-swap sul PC locale, via llama-gate -> 503 in
 #      ~2s col PC spento; una richiesta alla volta, quindi regge quando il
 #      cloud e' a quota/429. Contesto reale 65536)
 #   2) openrouter/free (cloud, GRATIS: meta-router che sceglie da solo il
@@ -383,13 +383,13 @@ def _upstream_notice(text):
 # ~2s col PC spento, quindi i cloud restano raggiungibili subito), il cloud
 # gratis come rete di sicurezza.
 SYN_SMALL_TEXT = "synthetic/syn:small:text"
-SYN_SMALL_TEXT_FALLBACKS = ["fast-model", "openrouter/free"]
+SYN_SMALL_TEXT_FALLBACKS = ["fast-nvidia-model", "openrouter/free"]
 
 # synthetic/syn:small:vision (richiesta utente 2026-10-14): catena IDENTICA a
 # syn:small:text - stessi gradini, stesso ordine. Definiti per ALIAS su
 # SYN_SMALL_TEXT_FALLBACKS cosi' le due catene non possono piu' divergere
 # (il ramo _apply resta separato solo per chiarezza dei commenti).
-# fast-model dichiara supports_vision: true in config.yaml, quindi il gradino
+# fast-nvidia-model dichiara supports_vision: true in config.yaml, quindi il gradino
 # locale serve anche l'input vision: nessun hop sprecato.
 SYN_SMALL_VISION = "synthetic/syn:small:vision"
 SYN_SMALL_VISION_FALLBACKS = list(SYN_SMALL_TEXT_FALLBACKS)
@@ -418,7 +418,7 @@ SYN_EMBED_FALLBACKS = ["embedding-model"]
 # spesso: le wildcard lo seguono DAL VIVO via check_provider_endpoint, quindi
 # un prefisso basta a coprire anche i modelli che verranno).
 # I modelli CHAT di llama-swap NON stanno sotto questo prefisso: restano
-# moe-model / moe-amd-model / moe-nvidia-model / fast-model / embedding-model, con le loro entry esplicite e
+# moe-model / moe-amd-model / moe-nvidia-model / fast-nvidia-model / embedding-model, con le loro entry esplicite e
 # i loro contesti. Quindi "llama-swap/" identifica UNIVOCAMENTE un media.
 # NESSUN FALLBACK (richiesta utente 2026-10-16): un target CHAT
 # su una richiesta immagine/audio risponderebbe 400 - hop inutile, e non
@@ -433,7 +433,7 @@ LLAMA_SWAP_MEDIA_PREFIX = "llama-swap/"
 # un contesto cambiato li' va cambiato anche qui.
 CONTEXT_BY_PREFIX = (
     # locali, ALLINEATI a llama-swap sul PC locale.
-    # fast-model (Ornith-1.5-9B IQ4_XS + DFlash Q4_K_M draft, CUDA0 RTX 3060):
+    # fast-nvidia-model (Ornith-1.5-9B IQ4_XS + DFlash Q4_K_M draft, CUDA0 RTX 3060):
     # 65536 ctx (q8_0 KV).
     # moe-model e moe-amd-model (llama-server, Qwen4-35B-A3B MoE, il secondo
     # solo RX 7800 XT): 262144 dal listing llama-swap (context_length /
@@ -446,7 +446,7 @@ CONTEXT_BY_PREFIX = (
     # di compattazione AVVIATA E INUTILE e 413 su un prompt che C'ENTRAVA
     # (est 148443 < 524288, _DYN_CTX vuoto al momento dell'incidente): la
     # tabella statica ora e' vera per-modello e non dipende dal daemon.
-    ("fast-model", 65536),
+    ("fast-nvidia-model", 65536),
     # turbo-nvidia-model (Qwen3.5-4B Heretic Q4_K_M imatrix, CUDA0 RTX 3060):
     # 65536 ctx (--ctx-size 65536, q8_0 KV, reasoning off di default).
     ("turbo-nvidia-model", 65536),
@@ -593,7 +593,7 @@ EFFORTS_BY_MODEL = (
 
 DEFAULT_CONTEXT = 131072  # il piu' piccolo: clamp conservativo per l'ignoto
 
-PINNED_CONTEXT = {"fast-model": 65536, "turbo-nvidia-model": 65536, "turbo-amd-model": 65536, "moe-nvidia-model": 65536}
+PINNED_CONTEXT = {"fast-nvidia-model": 65536, "turbo-nvidia-model": 65536, "turbo-amd-model": 65536, "moe-nvidia-model": 65536}
 MIN_OUTPUT_TOKENS = 1024  # sotto questo una risposta reasoning non e' utile
 SAFETY_MARGIN = 1024      # margine per l'errore della stima
 # F-EVIT: ultima spiaggia prima del 413 - se il PROMPT da solo ci sta
@@ -700,7 +700,7 @@ COMPACTOR_MODELS = (
     # resta nel pool via listing.
 )
 # Self-compaction for every model (user decision 2026-12-24):
-# COMPACTOR_OVERRIDE stays empty so moe-model, moe-amd-model, moe-nvidia-model, fast-model, turbo-nvidia-model and turbo-amd-model
+# COMPACTOR_OVERRIDE stays empty so moe-model, moe-amd-model, moe-nvidia-model, fast-nvidia-model, turbo-nvidia-model and turbo-amd-model
 # summarize with themselves. Timeout raised to 300s because a large local
 # prompt can need a long prefill.
 COMPACTOR_OVERRIDE = {}  # self-compaction for every model (user decision 2026-12-24)
@@ -799,7 +799,7 @@ def _model_tier(n):
     if ("free" in brand or brand == "ollama-cloud"
             or s == "openrouter/free"):
         return TIER_FREE
-    if s in ("moe-model", "moe-amd-model", "moe-nvidia-model", "fast-model", "turbo-nvidia-model", "turbo-amd-model", "embedding-model"):
+    if s in ("moe-model", "moe-amd-model", "moe-nvidia-model", "fast-nvidia-model", "turbo-nvidia-model", "turbo-amd-model", "embedding-model"):
         return TIER_FREE
     low = s.lower()
     if any(p in low for p in CHEAP_PATTERNS):
@@ -971,7 +971,7 @@ def _worker_too_expensive(model):
     k3, ecc.'). Prezzo noto VINCE sul nome: un 'pro' gratis resta ammesso, un
     'flash' a $3/M e' escluso; nessun segnale di costo -> escluso."""
     s = str(model)
-    if s in ("moe-model", "moe-amd-model", "moe-nvidia-model", "fast-model", "turbo-nvidia-model", "turbo-amd-model", "embedding-model"):
+    if s in ("moe-model", "moe-amd-model", "moe-nvidia-model", "fast-nvidia-model", "turbo-nvidia-model", "turbo-amd-model", "embedding-model"):
         return False                      # hardware locale: costo zero
     hint = _TIER_HINTS.get(s)
     if hint is not None and hint >= 0:    # prezzo del NOSTRO canale: autorevole
@@ -1994,10 +1994,10 @@ MAP_ORIGIN = "context_map_reduce"
 # Oltre: un chunk da 196k costa ~350 s di solo prefill e sfonda il budget di
 # livello (WORKER_TIME_BUDGET_S) al primo chunk -> riassunti parziali.
 COMPACTOR_INPUT_TOKENS = {
-    # fast-model: Ornith-1.5-9B IQ4_XS + DFlash sul 3060, motore a 65536 (KV q8_0).
+    # fast-nvidia-model: Ornith-1.5-9B IQ4_XS + DFlash sul 3060, motore a 65536 (KV q8_0).
     # Tetto 49152 (12 x 4096): chunk pieno + sintesi (MAP_OUTPUT_TOKENS 4096,
     # retry 8192) + template stanno nei 16384 residui, come il 2026-12-06.
-    "fast-model": 49152,
+    "fast-nvidia-model": 49152,
     # turbo-nvidia-model/turbo-amd-model: motore a 65536 (Qwen3.5-4B Heretic, reasoning off).
     "turbo-nvidia-model": 32768,
     "turbo-amd-model": 32768,
@@ -3623,7 +3623,7 @@ class ReasoningClamp(CustomLogger):
                 # Ask for low effort instead of disabling thinking.
                 extra["reasoning_effort"] = "low"
             else:
-                # fast-model and the other local workers accept this and it
+                # fast-nvidia-model and the other local workers accept this and it
                 # keeps the summary budget free of reasoning tokens.
                 extra["extra_body"] = {"chat_template_kwargs":
                                        {"enable_thinking": False}}
@@ -4872,7 +4872,7 @@ class ReasoningClamp(CustomLogger):
             # DIRETTE; la semantic cache Redis non passa di qui (chiamata
             # interna senza kwargs) e usa router_settings.fallbacks.
             data["fallbacks"] = ["embedding-model-cheap"]
-        elif model in ("moe-model", "moe-amd-model", "moe-nvidia-model", "fast-model", "turbo-nvidia-model", "turbo-amd-model"):
+        elif model in ("moe-model", "moe-amd-model", "moe-nvidia-model", "fast-nvidia-model", "turbo-nvidia-model", "turbo-amd-model"):
             # nessun fallback (modelli locali autonomi)
             data["fallbacks"] = []
         elif model == SYN_SMALL_TEXT:
@@ -5000,7 +5000,7 @@ class ReasoningClamp(CustomLogger):
                 supported = ()
         else:
             # modelli locali senza prefisso (moe-model, moe-nvidia-model,
-            # fast-model, turbo-nvidia-model, turbo-amd-model, embedding-model):
+            # fast-nvidia-model, turbo-nvidia-model, turbo-amd-model, embedding-model):
             # usano il vocabolario dichiarato in EFFORTS_BY_MODEL (lista VUOTA =
             # parametro rimosso, es. embedding-model).
             # openrouter/*, ollama-cloud/*, prefissi futuri: passano INALTERATI.
