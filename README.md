@@ -365,6 +365,46 @@ list (`router.py`: `kwargs.get("fallbacks", self.fallbacks)`).
 The old catch-all was **removed** (2026-10-25); the
 callback sets an explicit `fallbacks` list (often empty) on every request.
 
+### Retry on a transient 400 (`synthetic/syn:large:text`, 2026-12-31)
+
+`syn:large:text` still has **no fallback chain**, but its upstream can answer a
+**400** that is really a *network* failure while the provider fetches an
+attachment:
+
+```
+Error code: 400 - {'error': 'Error from inference backend: 400 HTTP error while
+fetching media: error sending request for url (https://…r2.cloudflarestorage.com/…jpg…):
+client error (SendRequest): connection error: Connection reset by peer (os error 104)'}
+```
+
+Seen on 2026-12-31 09:56 UTC on an AiderDesk request (task `d3967bca`): the
+agent loop got the 400, logged `Error during iteration` and abandoned the run.
+litellm does **not** retry `BadRequestError` by default (`num_retries: 3` covers
+408/409/429/5xx only), and this group has no fallback, so the single transient
+failure reached the client.
+
+Fix, scoped to that one model group in `router_settings`:
+
+```yaml
+model_group_retry_policy:
+  synthetic/syn:large:text:
+    BadRequestErrorRetries: 2      # 3 attempts in total
+    DefaultRetries: 3              # unchanged behaviour for every other error
+```
+
+Measured with a stub endpoint answering 400 on every call: **1 attempt without
+the policy, 3 with it** (and `Router.get_num_retries_from_retry_policy` returns
+`2` for the group, `None` for any other group, so no other chain is touched).
+The same request through the live proxy went from 0.4 s (one attempt) to 9.3 s
+(two backoffs of 2 s, three attempts) after the policy was applied.
+
+`config.yaml` is read at proxy start: applying this without a restart goes
+through `POST /config/update` with `{"router_settings": {...}}`, which stores a
+`router_settings` row in `LiteLLM_Config` **and** applies it to the running
+Router (`_add_router_settings_from_db_config` → `Router.apply`). The DB value
+disappears from view as soon as the file declares the same key
+(`resolve()`: *config wins*), so the file and the DB row carry the same value.
+
 ## `reasoning_effort` handling
 
 Rule (2026-12-06, supersedes 2026-12-04 / 2026-11-14; `moe-model` exception

@@ -937,6 +937,18 @@ router_settings:
   # Pavimento del backoff (esponenziale: 2s, 2s, 4s; il Retry-After del
   # provider, se <= 60s, ha la precedenza).
   retry_after: 2
+  # Retry sul 400 TRANSITORIO di syn:large:text: il provider risponde 400
+  # "HTTP error while fetching media: connection reset by peer" quando il fetch
+  # di un allegato cade (visto il 31/12 su una richiesta di AiderDesk, che poi
+  # ha abortito la run). litellm di default NON ritenta i BadRequestError: qui
+  # si concedono 2 ritentativi (3 tentativi totali) SOLO a questo gruppo, senza
+  # fallback (syn:large:text resta senza catena: DefaultRetries 3 = il
+  # comportamento attuale sugli altri errori). Verificato con un finto
+  # endpoint 400: con la policy il Router fa 3 tentativi, senza ne fa 1.
+  model_group_retry_policy:
+    synthetic/syn:large:text:
+      BadRequestErrorRetries: 2
+      DefaultRetries: 3
 
 general_settings:
   master_key: sk-YOUR_LITELLM_MASTER_KEY
