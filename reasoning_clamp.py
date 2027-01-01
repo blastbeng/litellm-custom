@@ -447,16 +447,22 @@ CONTEXT_BY_PREFIX = (
     # (est 148443 < 524288, _DYN_CTX vuoto al momento dell'incidente): la
     # tabella statica ora e' vera per-modello e non dipende dal daemon.
     ("fast-nvidia-model", 65536),
+    # fast-amd-model (stesso Ornith su Vulkan0 RX 7800 XT, mmproj Q8_0, DFlash
+    # n-max 3): 32768 ctx — 32768 (non 49152/65536) e' il valore misurato per
+    # far coesistere fast-amd-model + turbo-amd-model sulla stessa 7800 XT.
+    ("fast-amd-model", 32768),
     # turbo-nvidia-model (Qwen3.5-4B Heretic Q4_K_M imatrix, CUDA0 RTX 3060):
-    # 65536 ctx (--ctx-size 65536, q8_0 KV, reasoning off di default).
-    ("turbo-nvidia-model", 65536),
-    # turbo-amd-model (stesso modello su Vulkan0 RX 7800 XT): 65536 ctx.
-    ("turbo-amd-model", 65536),
+    # 32768 ctx (--ctx-size 32768 dal 2027-01-01, q8_0 KV, reasoning off).
+    ("turbo-nvidia-model", 32768),
+    # turbo-amd-model (stesso modello su Vulkan0 RX 7800 XT): 32768 ctx.
+    ("turbo-amd-model", 32768),
     # moe-nvidia-model (Qwen4-35B-A3B MoE su CUDA0 RTX 3060, esperti in RAM):
     # 65536 ctx (--ctx-size 65536, q4_0 KV, reasoning off).
     ("moe-nvidia-model", 65536),
     ("moe-model", 262144),
-    ("moe-amd-model", 262144),
+    # moe-amd-model: 49152 dal 2027-01-01 (-ncmoe 33) per coesistere con
+    # turbo-amd-model sulla RX 7800 XT.
+    ("moe-amd-model", 49152),
     # 142 (cheap stack): STESSO modello sul 142, ma llama-server gira con
     # "--ctx-size 4096 --parallel 1" -> 4096 token reali per richiesta.
     # Va PRIMA del prefisso "embedding-model": _context_for fa due passate
@@ -593,7 +599,7 @@ EFFORTS_BY_MODEL = (
 
 DEFAULT_CONTEXT = 131072  # il piu' piccolo: clamp conservativo per l'ignoto
 
-PINNED_CONTEXT = {"fast-nvidia-model": 65536, "turbo-nvidia-model": 65536, "turbo-amd-model": 65536, "moe-nvidia-model": 65536}
+PINNED_CONTEXT = {"fast-nvidia-model": 65536, "fast-amd-model": 32768, "turbo-nvidia-model": 32768, "turbo-amd-model": 32768, "moe-nvidia-model": 65536}
 MIN_OUTPUT_TOKENS = 1024  # sotto questo una risposta reasoning non e' utile
 SAFETY_MARGIN = 1024      # margine per l'errore della stima
 # F-EVIT: ultima spiaggia prima del 413 - se il PROMPT da solo ci sta
@@ -799,7 +805,7 @@ def _model_tier(n):
     if ("free" in brand or brand == "ollama-cloud"
             or s == "openrouter/free"):
         return TIER_FREE
-    if s in ("moe-model", "moe-amd-model", "moe-nvidia-model", "fast-nvidia-model", "turbo-nvidia-model", "turbo-amd-model", "embedding-model"):
+    if s in ("moe-model", "moe-amd-model", "moe-nvidia-model", "fast-nvidia-model", "fast-amd-model", "turbo-nvidia-model", "turbo-amd-model", "embedding-model"):
         return TIER_FREE
     low = s.lower()
     if any(p in low for p in CHEAP_PATTERNS):
@@ -971,7 +977,7 @@ def _worker_too_expensive(model):
     k3, ecc.'). Prezzo noto VINCE sul nome: un 'pro' gratis resta ammesso, un
     'flash' a $3/M e' escluso; nessun segnale di costo -> escluso."""
     s = str(model)
-    if s in ("moe-model", "moe-amd-model", "moe-nvidia-model", "fast-nvidia-model", "turbo-nvidia-model", "turbo-amd-model", "embedding-model"):
+    if s in ("moe-model", "moe-amd-model", "moe-nvidia-model", "fast-nvidia-model", "fast-amd-model", "turbo-nvidia-model", "turbo-amd-model", "embedding-model"):
         return False                      # hardware locale: costo zero
     hint = _TIER_HINTS.get(s)
     if hint is not None and hint >= 0:    # prezzo del NOSTRO canale: autorevole
@@ -1998,14 +2004,19 @@ COMPACTOR_INPUT_TOKENS = {
     # Tetto 49152 (12 x 4096): chunk pieno + sintesi (MAP_OUTPUT_TOKENS 4096,
     # retry 8192) + template stanno nei 16384 residui, come il 2026-12-06.
     "fast-nvidia-model": 49152,
-    # turbo-nvidia-model/turbo-amd-model: motore a 65536 (Qwen3.5-4B Heretic, reasoning off).
-    "turbo-nvidia-model": 32768,
-    "turbo-amd-model": 32768,
+    # fast-amd-model: stesso Ornith sulla 7800 XT, motore a 32768 -> tetto
+    # 20480 (32768 - 12288: chunk + sintesi/retry 8192 + template con margine).
+    "fast-amd-model": 20480,
+    # turbo-nvidia-model/turbo-amd-model: motore a 32768 dal 2027-01-01
+    # (Qwen3.5-4B Heretic, reasoning off) -> tetto 20480.
+    "turbo-nvidia-model": 20480,
+    "turbo-amd-model": 20480,
     # moe-nvidia-model: motore a 65536 (Qwen4-35B-A3B MoE, esperti in RAM, reasoning off).
     "moe-nvidia-model": 32768,
-    # moe-model/moe-amd-model: motore a 262144; tetto conservativo 163840.
+    # moe-model: motore a 262144; tetto conservativo 163840.
     "moe-model": 163840,
-    "moe-amd-model": 163840,
+    # moe-amd-model: motore a 49152 dal 2027-01-01 -> tetto 36864 (49152 - 12288).
+    "moe-amd-model": 36864,
 }
 
 # T (split+compress della coda): la massa spesso e' nell'ultimo messaggio
@@ -4872,7 +4883,7 @@ class ReasoningClamp(CustomLogger):
             # DIRETTE; la semantic cache Redis non passa di qui (chiamata
             # interna senza kwargs) e usa router_settings.fallbacks.
             data["fallbacks"] = ["embedding-model-cheap"]
-        elif model in ("moe-model", "moe-amd-model", "moe-nvidia-model", "fast-nvidia-model", "turbo-nvidia-model", "turbo-amd-model"):
+        elif model in ("moe-model", "moe-amd-model", "moe-nvidia-model", "fast-nvidia-model", "fast-amd-model", "turbo-nvidia-model", "turbo-amd-model"):
             # nessun fallback (modelli locali autonomi)
             data["fallbacks"] = []
         elif model == SYN_SMALL_TEXT:
@@ -5000,7 +5011,7 @@ class ReasoningClamp(CustomLogger):
                 supported = ()
         else:
             # modelli locali senza prefisso (moe-model, moe-nvidia-model,
-            # fast-nvidia-model, turbo-nvidia-model, turbo-amd-model, embedding-model):
+            # fast-nvidia-model, fast-amd-model, turbo-nvidia-model, turbo-amd-model, embedding-model):
             # usano il vocabolario dichiarato in EFFORTS_BY_MODEL (lista VUOTA =
             # parametro rimosso, es. embedding-model).
             # openrouter/*, ollama-cloud/*, prefissi futuri: passano INALTERATI.
